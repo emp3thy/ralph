@@ -34,6 +34,13 @@ ARN = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example"
 BRANCH = "ralph/WI-1"
 
 
+def wait_until_idle(manager: JobManager) -> None:
+    deadline = time.monotonic() + 30
+    while manager.busy():
+        assert time.monotonic() < deadline, "the job never finished"
+        time.sleep(0.01)
+
+
 @dataclass
 class HandlerBoto:
     """The ``bedrock-agentcore`` client, answered by the runner's handler."""
@@ -146,6 +153,8 @@ def test_session_runs_from_start_to_worktree_sync(session: Session) -> None:
         "    handle.write(b'second\\r\\n')\n"
         "finish()\n"
     )
+    # The job is over before the first poll, so all its events are still unread.
+    boto.before_poll = lambda: wait_until_idle(boto.manager)
 
     result = session.run(boto)
 
@@ -161,7 +170,7 @@ def test_session_runs_from_start_to_worktree_sync(session: Session) -> None:
     assert (pbi_dir / "CLAIM.json").read_bytes() == b"{}"
     assert session.head() == session.origin.sha(BRANCH) != start
     assert (session.worktree / "step1.md").is_file()
-    assert boto.actions[0] == "start" and set(boto.actions[1:]) == {"poll"}
+    assert boto.actions == ["start", "poll", "poll", "poll"]
     assert boto.stopped == 1
 
 
@@ -187,8 +196,7 @@ def test_a_recycled_session_is_lost(session: Session) -> None:
 
     boto.before_poll = recycle
     result = session.run(boto)
-    while first.busy():  # do not leave its job running behind the next test
-        time.sleep(0.01)
+    wait_until_idle(first)  # do not leave its job running behind the next test
 
     assert (result.exit_code, result.claude_failed) == (1, False)
     assert "remote session lost: the runner does not know job" in result.stderr
