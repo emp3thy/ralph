@@ -131,6 +131,26 @@ def _check_returned_path(relative: str) -> None:
         raise WorkPackageError(f"unsafe PBI file path {relative!r}")
 
 
+def _check_returned_target(pbi_dir: Path, relative: str) -> None:
+    """Reject a path that the filesystem maps somewhere its name does not show.
+
+    Resolving follows links and expands 8.3 short names, so ``CLAIM~1.JSO``
+    is seen as ``CLAIM.json``. A literally protected name passes here: the
+    write-back skips it.
+    """
+    if _is_protected(relative):
+        return
+    try:
+        root = pbi_dir.resolve()
+        target = (pbi_dir / relative).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise WorkPackageError(f"cannot resolve PBI file path {relative!r}: {exc}") from exc
+    if root not in target.parents:
+        raise WorkPackageError(f"PBI file path {relative!r} resolves outside {pbi_dir}")
+    if _is_protected(target.name):
+        raise WorkPackageError(f"PBI file path {relative!r} names a protected file")
+
+
 def apply_pbi_files(pbi_dir: Path, *, sent: Mapping[str, str], returned: Mapping[str, str]) -> None:
     """Make ``pbi_dir`` match what the runner returned.
 
@@ -141,6 +161,7 @@ def apply_pbi_files(pbi_dir: Path, *, sent: Mapping[str, str], returned: Mapping
     encoded: dict[str, bytes] = {}
     for relative, content in returned.items():
         _check_returned_path(relative)
+        _check_returned_target(pbi_dir, relative)
         try:
             encoded[relative] = content.encode("utf-8")
         except UnicodeEncodeError as exc:

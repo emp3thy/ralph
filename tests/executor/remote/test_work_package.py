@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -302,6 +303,65 @@ def test_apply_rejects_paths_outside_the_pbi_dir(pbi_dir: Path, bad: str) -> Non
         )
 
     assert _snapshot(pbi_dir.parent) == before
+
+
+def _short_name(path: Path) -> str:
+    """Return the 8.3 alias of ``path``'s name, or skip when it has none."""
+    if sys.platform != "win32":
+        pytest.skip("8.3 short names exist only on Windows")
+    else:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+        short = Path(buffer.value).name if 0 < length < len(buffer) else ""
+        if not short or short.casefold() == path.name.casefold():
+            pytest.skip("this volume has no 8.3 short name for the file")
+        return short
+
+
+@pytest.mark.parametrize("name", ["CLAIM.json", ".ralph-state.json"])
+def test_apply_rejects_short_name_of_a_protected_file(pbi_dir: Path, name: str) -> None:
+    _write(pbi_dir, name, b"protected")
+    _write(pbi_dir, "PBI.md", b"old")
+    alias = _short_name(pbi_dir / name)
+
+    with pytest.raises(WorkPackageError, match="protected"):
+        apply_pbi_files(
+            pbi_dir,
+            sent={"PBI.md": "old"},
+            returned={"new.md": "n", alias: "evil"},
+        )
+
+    assert _snapshot(pbi_dir) == {name: b"protected", "PBI.md": b"old"}
+
+
+def _link_directory(link: Path, target: Path) -> None:
+    """A junction on Windows, which unlike a symlink needs no privilege."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_apply_rejects_a_path_that_resolves_outside(pbi_dir: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _link_directory(pbi_dir / "link", outside)
+    _write(pbi_dir, "PBI.md", b"old")
+
+    with pytest.raises(WorkPackageError, match="outside"):
+        apply_pbi_files(
+            pbi_dir,
+            sent={"PBI.md": "old"},
+            returned={"new.md": "n", "link/x.md": "evil"},
+        )
+
+    assert list(outside.iterdir()) == []
+    assert (pbi_dir / "PBI.md").read_bytes() == b"old"
+    assert not (pbi_dir / "new.md").exists()
 
 
 def test_apply_rejects_unencodable_text_before_writing(pbi_dir: Path) -> None:
