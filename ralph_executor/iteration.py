@@ -41,7 +41,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NoReturn
 
 from ralph_executor import git_ops
 from ralph_executor.claude_spawn import ClaudeOutcome, spawn_claude_p
@@ -151,7 +151,7 @@ IterationOutcome = Literal[
     "remote_unavailable",
 ]
 
-# ``run_loop`` gives up after this many ``remote_unavailable`` rounds in a row.
+# A run gives up after this many ``remote_unavailable`` rounds in a row.
 REMOTE_UNAVAILABLE_LIMIT = 5
 
 
@@ -163,6 +163,45 @@ class IterationResult:
     pbi_id: str | None
     pr_url: str | None = None
     detail: str | None = None  # why, for ``remote_unavailable``
+
+
+class RemoteUnavailableStreak:
+    """Counts consecutive ``remote_unavailable`` rounds and decides when to give up.
+
+    Shared by ``run_loop`` and the CLI's bounded runs. ``record`` every
+    round; while the streak is ``active`` the caller sleeps before the
+    next one.
+    """
+
+    def __init__(self) -> None:
+        self._rounds = 0
+        self._last_error: str | None = None
+
+    @property
+    def active(self) -> bool:
+        """Whether the latest round was ``remote_unavailable``."""
+        return self._rounds > 0
+
+    def record(self, result: IterationResult) -> None:
+        """Count a ``remote_unavailable`` round; any other outcome resets the count."""
+        self._rounds = self._rounds + 1 if result.outcome == "remote_unavailable" else 0
+        self._last_error = result.detail
+
+    def raise_at_limit(self) -> None:
+        """Raise ``RemoteGaveUp`` once the streak is ``REMOTE_UNAVAILABLE_LIMIT`` long."""
+        if self._rounds >= REMOTE_UNAVAILABLE_LIMIT:
+            self._give_up()
+
+    def raise_if_active(self) -> None:
+        """Raise ``RemoteGaveUp`` if a run is ending on an unreachable runner."""
+        if self.active:
+            self._give_up()
+
+    def _give_up(self) -> NoReturn:
+        rounds = "1 round" if self._rounds == 1 else f"{self._rounds} rounds"
+        raise RemoteGaveUp(
+            f"runner unreachable for {rounds} in a row; last error: {self._last_error}"
+        )
 
 
 def _run_sweep(cfg: ExecutorConfig, source: FilesystemQueueSource) -> None:
@@ -957,7 +996,7 @@ def run_loop(
     try:
         count = 0
         consecutive_idle = 0
-        consecutive_remote_unavailable = 0
+        unavailable = RemoteUnavailableStreak()
         while True:
             try:
                 result = iterate_once(cfg)
@@ -975,10 +1014,7 @@ def run_loop(
                 consecutive_idle += 1
             else:
                 consecutive_idle = 0
-            if result.outcome == "remote_unavailable":
-                consecutive_remote_unavailable += 1
-            else:
-                consecutive_remote_unavailable = 0
+            unavailable.record(result)
             count += 1
             if max_iterations is not None and count >= max_iterations:
                 return
@@ -988,14 +1024,10 @@ def run_loop(
                     consecutive_idle,
                 )
                 return
-            if consecutive_remote_unavailable >= REMOTE_UNAVAILABLE_LIMIT:
-                raise RemoteGaveUp(
-                    f"runner unreachable for {consecutive_remote_unavailable} rounds in a row; "
-                    f"last error: {result.detail}"
-                )
+            unavailable.raise_at_limit()
             # Sleep only after rounds that found nothing to do or could not
             # reach the remote runner; retrying either at once would spin.
-            if result.outcome in ("idle", "remote_unavailable"):
+            if result.outcome == "idle" or unavailable.active:
                 time.sleep(cfg.iteration_sleep_seconds)
     finally:
         lock.release()

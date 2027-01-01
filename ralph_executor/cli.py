@@ -20,6 +20,10 @@ Usage::
 * ``--queue-branch B`` -- override the queue_branch TOML value for this run.
 * ``--log-level``      -- override ``RALPH_LOG_LEVEL`` for this run.
 
+Every mode exits 3 when it gives up on an unreachable remote runner;
+``--once`` / ``--iterations`` also do when their last round could not
+reach it.
+
 The executor is queue-driven: each iteration reads the next PBI's
 ``target_repo`` from frontmatter and clones (or reuses) it under
 ``<workspace_root>/clones/<owner>/<name>/``. There is no operator-facing
@@ -50,6 +54,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,7 +69,12 @@ from ralph_executor.host_select import (
     HostSelectionError,
     prepare_host_environment,
 )
-from ralph_executor.iteration import _pr_skill_scripts_path, iterate_once, run_loop
+from ralph_executor.iteration import (
+    RemoteUnavailableStreak,
+    _pr_skill_scripts_path,
+    iterate_once,
+    run_loop,
+)
 from ralph_executor.remote.client import RemoteGaveUp
 from ralph_executor.sweep.reconcile import reconcile_all, reconcile_stale_current_all
 from ralph_executor.sweep.runner import SweepConfig, SweepContext
@@ -492,6 +502,40 @@ def validate_startup(cfg: ExecutorConfig) -> None:
     )
 
 
+def _exit_code_for_gave_up(exc: RemoteGaveUp) -> int:
+    """Log why the run stopped and return the exit code for it."""
+    log.error("giving up on the remote runner: %s", exc)
+    return 3
+
+
+def _run_bounded(cfg: ExecutorConfig, iteration_count: int) -> int:
+    """Run exactly ``iteration_count`` iterations and return the exit code.
+
+    Raises ``RemoteGaveUp`` when the remote runner stays unreachable, by
+    the rule ``run_loop`` follows, or when the last iteration could not
+    reach it.
+    """
+    unavailable = RemoteUnavailableStreak()
+    for i in range(iteration_count):
+        if unavailable.active:
+            time.sleep(cfg.iteration_sleep_seconds)
+        result = iterate_once(cfg)
+        log.info(
+            "iteration %d/%d outcome=%s pbi=%s",
+            i + 1,
+            iteration_count,
+            result.outcome,
+            result.pbi_id,
+        )
+        if result.outcome == "halted":
+            log.warning("loop halted -- exiting")
+            return 0
+        unavailable.record(result)
+        unavailable.raise_at_limit()
+    unavailable.raise_if_active()
+    return 0
+
+
 def run_loop_with_autobug(cfg: ExecutorConfig) -> int:
     """Iterate ``run_loop(cfg)`` wrapped in a top-level autobug try/except.
 
@@ -534,8 +578,7 @@ def run_loop_with_autobug(cfg: ExecutorConfig) -> int:
         log.warning("halt sentinel active: %s -- exiting", halted)
         return 0
     except RemoteGaveUp as exc:
-        log.error("giving up on the remote runner: %s", exc)
-        return 3
+        return _exit_code_for_gave_up(exc)
     except BaseException as original_exc:
         if getattr(cfg, "autobug_enabled", True) and not getattr(
             original_exc, "__autobug_emitted__", False
@@ -666,20 +709,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if iteration_count is not None:
-            # Run exactly N iterations.
-            for i in range(iteration_count):
-                result = iterate_once(cfg)
-                log.info(
-                    "iteration %d/%d outcome=%s pbi=%s",
-                    i + 1,
-                    iteration_count,
-                    result.outcome,
-                    result.pbi_id,
-                )
-                if result.outcome == "halted":
-                    log.warning("loop halted -- exiting")
-                    return 0
-            return 0
+            return _run_bounded(cfg, iteration_count)
         # Run until interrupted -- delegate to the autobug-wrapped iterator
         # so any unhandled exception during yield is captured into a queue
         # PBI before propagating.
@@ -687,6 +717,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         log.info("interrupted; exiting cleanly")
         return 0
+    except RemoteGaveUp as exc:
+        return _exit_code_for_gave_up(exc)
     except Exception:  # noqa: BLE001 -- top-level safety net
         log.exception("unhandled exception in ralph-executor")
         return 1
