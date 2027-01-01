@@ -133,6 +133,11 @@ Without these the executor exits with
 `error: git host is required but unset...` or
 `error: git_host=github but required auth value(s) missing or blank: GH_TOKEN`.
 
+The machine also needs a git identity, because ralph commits to the queue
+with plain `git commit`. Set `user.name` and `user.email` in git config,
+or export `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+`GIT_COMMITTER_EMAIL` in the shell that runs the executor.
+
 ## 5. Config reference: `~/.ralph/config.toml`
 
 Per-machine knobs. Source: `ralph_executor/user_config.py`. Written by

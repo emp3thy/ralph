@@ -216,55 +216,61 @@ aws ecr create-repository --region "$AWS_REGION" --repository-name "$REPO"
 
 Correct result: JSON containing `repositoryUri`.
 
-Save this as `buildspec.yml`. It clones a branch of the repository and
-builds `runner/Dockerfile` from the repository root (the file as a whole
-is **unverified**):
+Save this as `buildspec.yml`, with every `<placeholder>` replaced.
+`<image-uri>` is
+`<account-id>.dkr.ecr.<region>.amazonaws.com/ralph-runner` and `<tag>` is
+new for each release. It clones a branch of the repository, builds
+`runner/Dockerfile` from the repository root, checks the tools in the
+image and pushes it:
 
 ```yaml
 version: 0.2
 phases:
   pre_build:
     commands:
-      - git clone --depth 1 --branch "$GIT_REF" https://github.com/<owner>/ralph.git src
-      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${IMAGE_REPO%%/*}"
+      - aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account-id>.dkr.ecr.<region>.amazonaws.com
+      - git clone --depth 1 --branch <branch> https://github.com/<owner>/<repo>.git src
+      - git -C src rev-parse HEAD
   build:
     commands:
-      - cd src && docker build -f runner/Dockerfile -t "$IMAGE_REPO:$IMAGE_TAG" .
+      - docker build -f src/runner/Dockerfile -t <image-uri>:<tag> src
+      - docker run --rm <image-uri>:<tag> sh -c "gh --version | head -1; claude --version; python3 --version; python3 -c 'import boto3, ralph_runner.server, ralph_runner.job; print(boto3.__version__)'; id -un"
   post_build:
     commands:
-      - test "$CODEBUILD_BUILD_SUCCEEDING" = "1" && docker push "$IMAGE_REPO:$IMAGE_TAG"
+      - test "$CODEBUILD_BUILD_SUCCEEDING" = 1 && docker push <image-uri>:<tag>
 ```
 
 A private repository also needs credentials for the clone.
 
 Create the project once. It must use an ARM64 environment with privileged
-mode on, so that Docker can run. The build image name is **unverified**:
+mode on, so that Docker can run:
 
 ```bash
 SOURCE=$(python -c 'import json; print(json.dumps({"type": "NO_SOURCE", "buildspec": open("buildspec.yml").read()}))')
 aws codebuild create-project --region "$AWS_REGION" --name ralph-runner-build \
     --source "$SOURCE" \
     --artifacts type=NO_ARTIFACTS \
-    --environment type=ARM_CONTAINER,computeType=BUILD_GENERAL1_SMALL,image=aws/codebuild/amazonlinux2-aarch64-standard:3.0,privilegedMode=true \
+    --environment type=ARM_CONTAINER,computeType=BUILD_GENERAL1_SMALL,image=aws/codebuild/amazonlinux-aarch64-standard:3.0,privilegedMode=true \
     --service-role arn:aws:iam::"$ACCOUNT_ID":role/<build-role>
 ```
 
-Build, once per release, with a new tag each time:
+Build, once per release: put the new tag (and the branch) in
+`buildspec.yml`, then pass the file to the build (passing it with
+`--buildspec-override` is **unverified**). `IMAGE_REPO` and `IMAGE_TAG`
+are the same `<image-uri>` and `<tag>`; section 6 uses them.
 
 ```bash
 export IMAGE_REPO="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$REPO"
 export IMAGE_TAG=<tag>
 aws codebuild start-build --region "$AWS_REGION" --project-name ralph-runner-build \
-    --environment-variables-override \
-    name=GIT_REF,value=<branch> \
-    name=IMAGE_REPO,value="$IMAGE_REPO" \
-    name=IMAGE_TAG,value="$IMAGE_TAG"
+    --buildspec-override file://buildspec.yml
 aws codebuild batch-get-builds --region "$AWS_REGION" --ids <build-id> \
     --query 'builds[0].buildStatus'
 ```
 
 Correct result: `start-build` prints a build `id`; the second command
-eventually prints `"SUCCEEDED"`.
+eventually prints `"SUCCEEDED"`. The build itself takes under a minute
+and the image is about 340 MB.
 
 The image takes four build arguments: `CLAUDE_CODE_VERSION`,
 `RALPH_GIT_HOST` (keep `github`), and `GH_VERSION` with `GH_SHA256`, which
@@ -282,11 +288,10 @@ Lifecycle settings:
   idle.
 
 The runner takes its region from `AWS_REGION`, then `AWS_DEFAULT_REGION`,
-and ends every job with an error when neither is set. If the platform does
-not provide `AWS_REGION` in the container (**to be confirmed in the
-acceptance run**), add
-`--environment-variables AWS_REGION="$AWS_REGION"` to the command below and
-to the update command.
+and ends every job with an error when neither is set. Set `AWS_REGION`
+explicitly in the runtime's environment variables, as the create and update
+commands here do; this works. Whether the platform provides it by itself
+has not been tested.
 
 A single synchronous request is limited to 15 minutes. Ralph starts the
 job and then polls, so a session can run longer than that.
@@ -298,7 +303,8 @@ aws bedrock-agentcore-control create-agent-runtime --region "$AWS_REGION" \
     --role-arn arn:aws:iam::"$ACCOUNT_ID":role/<runtime-role> \
     --network-configuration networkMode=PUBLIC \
     --protocol-configuration serverProtocol=HTTP \
-    --lifecycle-configuration idleRuntimeSessionTimeout=300,maxLifetime=3600
+    --lifecycle-configuration idleRuntimeSessionTimeout=300,maxLifetime=3600 \
+    --environment-variables AWS_REGION="$AWS_REGION"
 ```
 
 Correct result: JSON with `agentRuntimeArn` and `agentRuntimeId`. Keep
@@ -314,7 +320,8 @@ Correct result: `status` is `READY` and there is a `liveVersion`.
 ### Update to a new image
 
 Build with a new tag, then update. The update needs the image, role,
-network, protocol and lifecycle settings again, not only the image:
+network, protocol, lifecycle and environment variable settings again, not
+only the image:
 
 ```bash
 aws bedrock-agentcore-control update-agent-runtime --region "$AWS_REGION" \
@@ -323,12 +330,14 @@ aws bedrock-agentcore-control update-agent-runtime --region "$AWS_REGION" \
     --role-arn arn:aws:iam::"$ACCOUNT_ID":role/<runtime-role> \
     --network-configuration networkMode=PUBLIC \
     --protocol-configuration serverProtocol=HTTP \
-    --lifecycle-configuration idleRuntimeSessionTimeout=300,maxLifetime=3600
+    --lifecycle-configuration idleRuntimeSessionTimeout=300,maxLifetime=3600 \
+    --environment-variables AWS_REGION="$AWS_REGION"
 ```
 
-Correct result: JSON with a higher `agentRuntimeVersion`. It takes about
-4 minutes to go live: repeat `get-agent-runtime-endpoint` until
-`liveVersion` equals that version.
+Correct result: JSON with a higher `agentRuntimeVersion`. It takes 2 to 4
+minutes to go live. Repeat `get-agent-runtime-endpoint`: `status` is
+`UPDATING`, with the old `liveVersion`, until it turns `READY` and
+`liveVersion` equals the new version.
 
 ## 7. Permissions for ralph
 
@@ -382,8 +391,13 @@ missing, or the AWS library is not installed, ralph exits at start-up
 with a message naming the problem.
 
 Ralph still needs what local mode needs on its own machine: a target on
-GitHub, `GH_TOKEN`, an authenticated `gh`, and a git identity (it is sent
-with the job so remote commits carry it).
+GitHub, an authenticated `gh`, and in the shell that runs ralph:
+
+- `GH_TOKEN`;
+- a git identity, from `user.name` and `user.email` in git config or from
+  `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+  `GIT_COMMITTER_EMAIL`. Ralph makes its queue commits with it and sends
+  it with the job, so remote commits carry it.
 
 ## 9. Check the deployment
 
@@ -400,14 +414,16 @@ client = AgentCoreClient(
     session_id=new_session_id("check", "deployment"),
 )
 try:
-    print(client.poll("no-such-job", 0).state)
+    reply = client.poll("no-such-job", 0)
+    print(reply.state, reply.events, reply.result)
 finally:
     client.stop()
 EOF
 ```
 
-Correct result: `unknown`, after a few seconds. An error names the AWS
-problem (credentials, permissions or ARN).
+Correct result: `unknown [] None`, after a few seconds (state `unknown`,
+no events, no result). An error names the AWS problem (credentials,
+permissions or ARN).
 
 Then run a PBI. With the PBI still in `inbox/`, the first iteration only
 claims it and the second starts the remote job, so run two (`--once` is
@@ -420,7 +436,7 @@ uv run ralph-executor --iterations 2
 Correct result: in the second iteration the log shows `remote job <id>
 started for PBI <pbi-id> on branch <branch>`, then `[claude]` progress
 lines, then `remote session for PBI <pbi-id>: turns=... cost_usd=...`. The
-first call of a session takes about 5 seconds; later calls take a fraction
+first call of a session takes 2 to 5 seconds; later calls take a fraction
 of a second.
 
 ## 10. When it goes wrong
@@ -459,6 +475,10 @@ the branch, but the updated PBI files never reach the queue.
 - **Your machine's tools and Claude setup.** There is no `uv` and none of
   your local Claude settings or skills. The PR skill is built into the
   image and run with `python3`.
+- **The target repository's allow rules.** The container's clone is not a
+  trusted workspace, so Claude Code ignores `permissions.allow` entries in
+  the repository's `.claude/settings.json` and says so on stderr. The
+  notice is harmless: the runner passes the permission mode explicitly.
 
 ## 12. Teardown
 

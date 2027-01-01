@@ -452,16 +452,53 @@ Each is open to correction.
 
 | # | Assumption | Status | Cost if wrong |
 |---|---|---|---|
-| 1 | Python on the ralph host can call the runtime using an `aws login` sign-in, given `boto3[crt]` | Verified 2027-01-01 (first call of a session 5.2 s, later calls 0.1–0.2 s) | Remote mode needs another credential route |
+| 1 | Python on the ralph host can call the runtime using an `aws login` sign-in, given `boto3[crt]` | Verified 2027-01-01 (first call of a session 5.2 s, later calls 0.1–0.2 s). Acceptance run 2027-01-01, with ralph's own client and `boto3` from `uv sync --frozen --extra agentcore`: the `aws login` sign-in worked, first call 1.8 s | Remote mode needs another credential route |
 | 2 | A busy session outlives the idle timeout for as long as a ralph session can run (default 1200 s) | Measured: 21.7 min busy against a 300 s idle timeout; an idle control was recycled at 6.8 min | Long sessions would be cut off |
-| 3 | The runner's timeout kill returns a clean result | Measured 2027-01-01: killed at 25 s, `error:timeout`, PBI files returned, job directory gone. A child `sleep` outlived the process-group kill, so strays are possible | Covered by always stopping the session |
+| 3 | The runner's timeout kill returns a clean result | Measured 2027-01-01: killed at 25 s, `error:timeout`, PBI files returned, job directory gone. A child `sleep` outlived the process-group kill, so strays are possible. Acceptance run 2027-01-01 with a 20 s timeout: Claude was killed, ralph ended `ran_error`, and the result came back about 26 s after the job started | Covered by always stopping the session |
 | 4 | A recycled session shows up as an unknown job id, not an exception | Verified 2027-01-01 | Lost sessions would hang until the deadline |
 | 5 | The invocation payload limit is far above a job's size (jobs so far: 15 KB) | Verified 2027-01-01 in the AgentCore quotas page: 100 MB payload, 15-minute limit on a single synchronous request (every call here returns in under a second), 8 hours for an asynchronous job on a microVM | — |
 | 6 | The prompt text arrives byte-identical | Verified by hash | — |
-| 7 | With ralph's real standing prompt and no hints in the PBI, Claude in the container completes a step and ships a PR using the baked `pr` skill, without better-memory | Verified 2027-01-01 on a test image with the skill baked in: the last step of a three-step PBI, real prompt, no hints. Claude committed, pushed, opened the PR with the staged skill's `create_pr.py`, recorded it in `HISTORY.md`, and skipped the memory steps without comment. 22 turns, 59 s, $0.38 | — |
-| 8 | A fresh container continues a multi-step PBI from the pushed branch | Measured: step 2 built on step 1 across two sessions | — |
-| 9 | After `git fetch origin` the local clone has `origin/ralph/<id>`, and the worktree can fast-forward to it | Verified 2027-01-01: `target_clone.py` makes a full clone with the default refspec; a local run (bare origin, ralph-style clone and worktree, a shallow second clone pushing the branch) fetched the ref, fast-forwarded the worktree, and `main...ralph/<id>` then listed the changed file. The unpushed-commit guard (`git rev-list --count <branch> --not --remotes=origin`) read 0 before and 1 after a local-only commit | — |
-| 10 | `gh pr list` run locally finds a PR opened by the runner | Follows from how the lookup works (by head branch on GitHub); not run end to end | PRs would classify as `partial` |
+| 7 | With ralph's real standing prompt and no hints in the PBI, Claude in the container completes a step and ships a PR using the baked `pr` skill, without better-memory | Verified 2027-01-01 on a test image with the skill baked in: the last step of a three-step PBI, real prompt, no hints. Claude committed, pushed, opened the PR with the staged skill's `create_pr.py`, recorded it in `HISTORY.md`, and skipped the memory steps without comment. 22 turns, 59 s, $0.38. Acceptance run 2027-01-01, image built from the repository: the PR was opened from the container with the baked `pr` skill | — |
+| 8 | A fresh container continues a multi-step PBI from the pushed branch | Measured: step 2 built on step 1 across two sessions. Acceptance run 2027-01-01: iterations 2 and 3 each resumed the branch in a fresh container | — |
+| 9 | After `git fetch origin` the local clone has `origin/ralph/<id>`, and the worktree can fast-forward to it | Verified 2027-01-01: `target_clone.py` makes a full clone with the default refspec; a local run (bare origin, ralph-style clone and worktree, a shallow second clone pushing the branch) fetched the ref, fast-forwarded the worktree, and `main...ralph/<id>` then listed the changed file. The unpushed-commit guard (`git rev-list --count <branch> --not --remotes=origin`) read 0 before and 1 after a local-only commit. Acceptance run 2027-01-01: the local branch equalled the pushed branch (same commit, checked at the end) | — |
+| 10 | `gh pr list` run locally finds a PR opened by the runner | Verified 2027-01-01 end to end: Claude in the container opened the PR, and ralph's local lookup classified that iteration `ran_pr_created` | PRs would classify as `partial` |
 | 11 | PBI directories hold small UTF-8 text only | Verified for `samples/` (largest about 3 KB, no binaries) | Such a PBI fails fast with a clear error |
-| 12 | Adding an optional extra does not disturb `uv sync --frozen` in the existing image build | Unverified | Lock file or Dockerfile adjustment |
-| 13 | A least-privilege identity needs only the two actions named under Configuration | Unverified — all calls so far were made as the account root | Runbook correction |
+| 12 | Adding an optional extra does not disturb `uv sync --frozen` in the existing image build | Partly verified 2027-01-01: `uv sync --frozen` with the new lock works on the ralph host and in the repository's CI. Not verified: the existing repository-root image build with its pinned `uv` was not run | Lock file or Dockerfile adjustment |
+| 13 | A least-privilege identity needs only the two actions named under Configuration | Not verified. The acceptance run's calls were also made as the account root, so neither the two-action policy nor the runbook's IAM policy documents have been tried as written | Runbook correction |
+
+### Acceptance run, 2027-01-01
+
+A docs-only feature PBI with a three-step plan, run with
+`claude_execution = "agentcore"` and `--iterations 6`, on an image built
+from commit `8e3079c`. Exit code 0: three working iterations, then three
+`idle` ones.
+
+| Iteration | Outcome | Turns | Cost (USD) |
+|---|---|---|---|
+| 1 | `ran_partial` | 14 | 0.22 |
+| 2 | `ran_partial` | 13 | 0.16 |
+| 3 | `ran_pr_created` | 21 | 0.29 |
+
+Each session took about 40 seconds from job start to result, with no
+compactions. The PR changed only the one docs file, its commits carried
+the ralph host's git identity and its checks passed. The PBI ended in
+`pending-pr/` with every plan step ticked and three `HISTORY.md` records.
+
+Failure checks:
+
+- **AWS credentials unavailable** (`AWS_PROFILE` naming a profile that
+  does not exist, `--iterations 8`): one `claimed` round, then five
+  `remote_unavailable` rounds, then ralph gave up with exit code 3. The
+  PBI's `attempts` stayed 0.
+- **Session timeout** (`claude_session_timeout_seconds = 20`, `--once`):
+  `ran_error`, exit code -1, the line "claude session exceeded 20s and
+  was killed", and `attempts` went from 0 to 1.
+
+Not verified by this run:
+
+- Assumption 12: `uv sync --frozen` inside the existing repository-root
+  image build with its pinned `uv`.
+- Assumption 13 and the IAM policy documents.
+- How AgentCore surfaces a non-200 reply from the runner.
+- Bedrock access or quota failures inside a session.
+- A session long enough to approach the runtime's maximum lifetime.
