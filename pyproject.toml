@@ -28,6 +28,8 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Where first-party imports live, for import sorting.
+src = [".", "runner"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
@@ -35,7 +37,8 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["ralph_executor", "scripts", "skills", "tests"]
+files = ["ralph_executor", "runner/ralph_runner", "scripts", "skills", "tests"]
+mypy_path = "runner"
 # Each skill's scripts/__init__.py is a discovery marker only — the
 # directory name (e.g. "ralph-new") is not a valid Python identifier, so
 # the script is imported via importlib.util.spec_from_file_location at
@@ -60,6 +63,8 @@ ralph-executor = "ralph_executor.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# runner/ralph_runner is not installed with ralph; tests import it from here.
+pythonpath = ["runner"]
 addopts = "-ra"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"' or env-gated)",
