@@ -417,10 +417,11 @@ enough for a PBI that is already in `current/`):
 uv run ralph-executor --iterations 2
 ```
 
-Correct result: in the second iteration the log shows `remote job <id> started for PBI <pbi-id>
-on branch <branch>`, then `[claude]` progress lines, then `remote session
-for PBI <pbi-id>: turns=... cost_usd=...`. The first call of a session
-takes about 5 seconds; later calls take a fraction of a second.
+Correct result: in the second iteration the log shows `remote job <id>
+started for PBI <pbi-id> on branch <branch>`, then `[claude]` progress
+lines, then `remote session for PBI <pbi-id>: turns=... cost_usd=...`. The
+first call of a session takes about 5 seconds; later calls take a fraction
+of a second.
 
 ## 10. When it goes wrong
 
