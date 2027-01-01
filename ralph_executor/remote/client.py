@@ -101,13 +101,16 @@ class AgentCoreClient:
         boto_client: Any | None = None,
     ) -> None:
         if boto_client is None:
-            import boto3
-            import botocore.config
+            try:
+                import boto3
+                import botocore.config
 
-            boto_client = boto3.Session(region_name=region_from_arn(runtime_arn)).client(
-                "bedrock-agentcore",
-                config=botocore.config.Config(retries={"max_attempts": 4, "mode": "standard"}),
-            )
+                boto_client = boto3.Session(region_name=region_from_arn(runtime_arn)).client(
+                    "bedrock-agentcore",
+                    config=botocore.config.Config(retries={"max_attempts": 4, "mode": "standard"}),
+                )
+            except Exception as exc:
+                raise RemoteUnavailable(_describe(exc)) from exc
         self._boto = boto_client
         self._target = {
             "agentRuntimeArn": runtime_arn,

@@ -256,3 +256,38 @@ def test_default_boto_client_uses_the_arn_region_and_retries(
     assert seen["session"] == {"region_name": "eu-west-2"}
     assert seen["service"] == "bedrock-agentcore"
     assert seen["config"].kwargs == {"retries": {"max_attempts": 4, "mode": "standard"}}
+
+
+class _ProfileNotFound(Exception):
+    """Stand-in for ``botocore.exceptions.ProfileNotFound``."""
+
+
+@pytest.mark.parametrize("failing_step", ["import", "session", "client"])
+def test_construction_failure_is_remote_unavailable(
+    monkeypatch: pytest.MonkeyPatch, failing_step: str
+) -> None:
+    error = _ProfileNotFound("The config profile (nope) could not be found")
+
+    class _Session:
+        def __init__(self, **kwargs: Any) -> None:
+            if failing_step == "session":
+                raise error
+
+        def client(self, service: str, **kwargs: Any) -> None:
+            raise error
+
+    boto3 = ModuleType("boto3")
+    boto3.__dict__["Session"] = _Session
+    botocore = ModuleType("botocore")
+    config = ModuleType("botocore.config")
+    config.__dict__["Config"] = dict
+    botocore.__dict__["config"] = config
+    for name, module in (("boto3", boto3), ("botocore", botocore), ("botocore.config", config)):
+        monkeypatch.setitem(sys.modules, name, module)
+    expected = "_ProfileNotFound: The config profile"
+    if failing_step == "import":
+        monkeypatch.setitem(sys.modules, "boto3", None)  # makes ``import boto3`` fail
+        expected = "ModuleNotFoundError: .*boto3"
+
+    with pytest.raises(RemoteUnavailable, match=expected):
+        AgentCoreClient(runtime_arn=ARN, qualifier="DEFAULT", session_id=SESSION_ID)
