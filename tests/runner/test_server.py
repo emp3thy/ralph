@@ -182,7 +182,7 @@ def test_done_waits_until_every_event_is_read() -> None:
     wait_until_idle(manager)
 
     seen: list[str] = []
-    replies = []
+    replies: list[dict[str, Any]] = []
     while not replies or replies[-1]["state"] == "running":
         replies.append(manager.poll(job_id, len(seen)))
         seen += replies[-1]["events"]
