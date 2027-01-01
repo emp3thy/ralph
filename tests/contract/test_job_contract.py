@@ -24,6 +24,12 @@ from tests.runner.conftest import TOKEN, build_fake_claude, build_origin, raw_jo
 STANDING_PROMPT = "# Ralph\n\nWork one PBI.\n\n- Read `PBI.md`.\n- Commit your work.\n"
 
 
+@pytest.fixture(autouse=True)
+def _aws_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The region the runtime gives the container; no test contacts AWS."""
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+
+
 @pytest.fixture
 def cfg(tmp_path: Path) -> ExecutorConfig:
     return replace(

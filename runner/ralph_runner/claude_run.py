@@ -19,8 +19,8 @@ from typing import IO, Any
 
 from ralph_runner.contract import Job
 from ralph_runner.gitops import TOKEN_ENV_NAME, redact
+from ralph_runner.region import aws_region
 
-_DEFAULT_REGION = "eu-west-2"
 _STDERR_TAIL_CHARS = 4000
 # Read more than the tail: redaction shortens the text.
 _STDERR_READ_BYTES = 1_000_000
@@ -85,19 +85,17 @@ def _is_compaction(event: Mapping[str, Any]) -> bool:
 
 
 def _claude_env(job: Job, *, pbi_dir: Path, base: Mapping[str, str]) -> dict[str, str]:
-    env = {
+    return {
         **base,
+        "AWS_REGION": aws_region(base),
         "CLAUDE_CODE_USE_BEDROCK": "1",
         "ANTHROPIC_MODEL": job.model,
+        # Always set: Claude Code's own default may not be enabled in the account.
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": job.small_model or job.model,
         "RALPH_PBI_DIR": str(pbi_dir),
         "GH_OWNER": job.gh_owner,
         **job.env,
     }
-    env.setdefault("AWS_REGION", env.get("AWS_DEFAULT_REGION", _DEFAULT_REGION))
-    env.pop("ANTHROPIC_DEFAULT_HAIKU_MODEL", None)
-    if job.small_model is not None:
-        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = job.small_model
-    return env
 
 
 def _kill_group(proc: subprocess.Popen[str]) -> None:

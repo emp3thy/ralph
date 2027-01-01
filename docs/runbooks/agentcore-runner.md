@@ -279,6 +279,13 @@ Lifecycle settings:
 - `idleRuntimeSessionTimeout` 300. A session with a running job is not
   idle.
 
+The runner takes its region from `AWS_REGION`, then `AWS_DEFAULT_REGION`,
+and ends every job with an error when neither is set. If the platform does
+not provide `AWS_REGION` in the container (**to be confirmed in the
+acceptance run**), add
+`--environment-variables AWS_REGION="$AWS_REGION"` to the command below and
+to the update command.
+
 A single synchronous request is limited to 15 minutes. Ralph starts the
 job and then polls, so a session can run longer than that.
 
@@ -421,9 +428,9 @@ start and finish; the detail is in ralph's log.
 |---|---|---|
 | `remote runner unavailable for <pbi-id>` | The job could not be started: credentials, permissions, throttling, missing runtime | not used |
 | `giving up on the remote runner` (exit code 3) | Five such rounds in a row, or the last round of `--once` / `--iterations N` | not used |
-| `the runner rejected the job` | The job failed the runner's checks, for example a session timeout above 28800 | used |
+| `the runner rejected the job` | The job failed the runner's checks; the message names the field | used |
 | `runner failed at clone` / `checkout` / `push` | Usually the token, its repository access, or the branch names | used |
-| `runner failed at internal: could not read the git token` | Secret name wrong, or the runtime role cannot read it | used |
+| `runner failed at internal: could not read the git token` | Secret name wrong, the runtime role cannot read it, or the message names `AWS_REGION` (see section 6) | used |
 | `claude session exceeded <n>s and was killed` | The session timeout was reached | used |
 | `remote session lost` | The session went away, three polls failed in a row, or no result within the timeout plus 180 s | used |
 | `local commit(s) in <path> are on no origin ref` | Push or discard those commits; the runner starts from the pushed branch | used |

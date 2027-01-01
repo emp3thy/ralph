@@ -16,6 +16,7 @@ import pytest
 
 from ralph_runner import server as server_module
 from ralph_runner.contract import Job, validate_job
+from ralph_runner.secrets import read_git_token
 from ralph_runner.server import (
     MAX_EVENTS_PER_POLL,
     JobManager,
@@ -404,6 +405,14 @@ def test_secret_token_failure_becomes_runner_error(tmp_path: Path) -> None:
 
     assert "denied" in assert_internal(result)
     assert "git token" in result["runner_error"]["message"]
+
+
+def test_a_token_read_without_a_region_is_an_internal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AWS_REGION")
+    result = make_run(read_git_token, tmp_path)(validate_job(job_request()), lambda _line: None)
+    assert "AWS_REGION" in assert_internal(result)
 
 
 def test_make_run_passes_the_job_to_run_job(

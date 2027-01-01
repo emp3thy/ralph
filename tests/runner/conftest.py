@@ -143,6 +143,13 @@ def raw_job(target_repo_url: str, **overrides: object) -> dict[str, Any]:
     return raw
 
 
+@pytest.fixture(autouse=True)
+def _aws_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The region the runtime gives the container; no test contacts AWS."""
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+
+
 @pytest.fixture
 def origin(tmp_path: Path) -> Origin:
     return build_origin(tmp_path)

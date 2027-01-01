@@ -156,7 +156,7 @@ def test_pbi_files_round_trip(make_job: MakeJob, run: Run) -> None:
 def test_claude_sees_the_expected_environment_and_arguments(
     make_job: MakeJob, run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A value inherited from the image must not survive a job without a small model.
+    # A value inherited from the image must not win over the job's model.
     monkeypatch.setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "inherited")
     monkeypatch.delenv("AWS_REGION", raising=False)
     monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-9")
@@ -192,7 +192,7 @@ def test_claude_sees_the_expected_environment_and_arguments(
     env = seen["env"]
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "1"
     assert env["ANTHROPIC_MODEL"] == job.model
-    assert "ANTHROPIC_DEFAULT_HAIKU_MODEL" not in env
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == job.model
     assert env["AWS_REGION"] == "eu-west-9"
     assert env["GH_OWNER"] == job.gh_owner
     assert seen["token_matches"]
@@ -215,9 +215,23 @@ def test_claude_sees_the_expected_environment_and_arguments(
     assert seen["stdin"] == ""
 
 
+def test_claude_is_not_started_without_a_region(
+    make_job: MakeJob, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AWS_REGION")
+    events: list[str] = []
+    job = make_job()
+    r = run('text("ran"); finish()', job=job, on_event=events.append)
+    assert r["runner_error"]["stage"] == "internal"
+    assert "AWS_REGION" in r["runner_error"]["message"]
+    assert r["claude"] is None
+    assert r["pbi_files"] == job.pbi_files
+    assert events == []
+
+
 def test_small_model_travels_by_environment(make_job: MakeJob, run: Run) -> None:
     r = run(
-        'text(os.environ["ANTHROPIC_DEFAULT_HAIKU_MODEL"]); '
+        'assert os.environ["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "small-1"; '
         'assert "small-1" not in " ".join(sys.argv); finish()',
         job=make_job(small_model="small-1"),
     )

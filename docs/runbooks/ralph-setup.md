@@ -187,7 +187,7 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `agentcore_qualifier` | string | `DEFAULT` | `$RALPH_AGENTCORE_QUALIFIER` | Runtime endpoint qualifier to invoke. |
 | `agentcore_git_token_secret` | string | `""` | `$RALPH_AGENTCORE_GIT_TOKEN_SECRET` | Name of the Secrets Manager secret holding the git token the runner uses. This is the secret's name, never the token. Required in `agentcore` mode. |
 | `agentcore_model` | string | `""` | `$RALPH_AGENTCORE_MODEL` | Model id or inference-profile ARN for the remote session. Letters, digits and `. _ : / -` only. Required in `agentcore` mode. |
-| `agentcore_small_model` | string | `""` | `$RALPH_AGENTCORE_SMALL_MODEL` | Small/fast model id for the remote session. Optional. |
+| `agentcore_small_model` | string | `""` | `$RALPH_AGENTCORE_SMALL_MODEL` | Small/fast model id for the remote session, in the same form. Optional: when unset, the runner uses `agentcore_model` for it too. |
 | `agentcore_poll_interval_seconds` | float (> 0, finite) | `5.0` | `$RALPH_AGENTCORE_POLL_INTERVAL_SECONDS` | How often ralph polls the runner for the session's result. |
 
 Precedence (lowest → highest): defaults < `~/.ralph/config.toml` <

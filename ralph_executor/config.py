@@ -462,7 +462,8 @@ class ExecutorConfig:
     # runtime ARN, the git token secret name, the model and the optional
     # ``ralph[agentcore]`` extra; in ``local`` mode the ``agentcore_*``
     # values are unused. ``agentcore_git_token_secret`` names a secret —
-    # it never holds the token itself.
+    # it never holds the token itself. Without ``agentcore_small_model`` the
+    # runner uses ``agentcore_model`` for Claude Code's small model too.
     claude_execution: str = DEFAULT_CLAUDE_EXECUTION
     agentcore_runtime_arn: str = ""
     agentcore_qualifier: str = DEFAULT_AGENTCORE_QUALIFIER

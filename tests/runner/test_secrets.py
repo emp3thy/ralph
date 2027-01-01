@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from ralph_runner.region import RegionNotSet
 from ralph_runner.secrets import read_git_token
 
 
@@ -38,6 +39,25 @@ def test_reads_plain_text_or_the_first_json_value(
 
     assert read_git_token("ralph/git-token") == "ghp_abc"
     assert calls == [("secretsmanager", "eu-north-1"), {"SecretId": "ralph/git-token"}]
+
+
+def test_the_default_region_is_used_when_there_is_no_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-9")
+    calls = install_boto3(monkeypatch, "ghp_abc")
+
+    read_git_token("ralph/git-token")
+
+    assert calls[0] == ("secretsmanager", "eu-west-9")
+
+
+def test_without_a_region_secrets_manager_is_not_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AWS_REGION")
+    calls = install_boto3(monkeypatch, "ghp_abc")
+
+    with pytest.raises(RegionNotSet, match="AWS_REGION"):
+        read_git_token("ralph/git-token")
+    assert calls == []
 
 
 @pytest.mark.parametrize("secret", ["", "  \n", "{}", '{"token": ""}', '{"token": {"a": "b"}}'])
