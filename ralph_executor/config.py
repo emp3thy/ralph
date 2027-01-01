@@ -24,7 +24,9 @@ only knob not readable from TOML.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import math
 import os
 import re
 import socket
@@ -128,6 +130,22 @@ DEFAULT_AUTOBUG_DEDUP_DONE_WINDOW_DAYS = 30
 DEFAULT_AUTOBUG_SEVERITY_PYTHON_CRASH = "critical"
 DEFAULT_AUTOBUG_SEVERITY_SUBPROCESS_CRASH = "high"
 
+# Where each Claude session runs: ``local`` spawns a ``claude -p``
+# subprocess; ``agentcore`` runs it on a runner hosted on AWS Bedrock
+# AgentCore Runtime. The ``agentcore_*`` knobs are only read and checked
+# in the latter mode.
+DEFAULT_CLAUDE_EXECUTION = "local"
+_VALID_CLAUDE_EXECUTIONS = frozenset({"local", "agentcore"})
+DEFAULT_AGENTCORE_QUALIFIER = "DEFAULT"
+DEFAULT_AGENTCORE_POLL_INTERVAL_SECONDS = 5.0
+_AGENTCORE_RUNTIME_ARN_RE: Final[re.Pattern[str]] = re.compile(
+    r"^arn:aws[a-z-]*:bedrock-agentcore:[a-z0-9-]+:\d{12}:runtime/[A-Za-z0-9_-]+$"
+)
+# The runner rejects a job outside these limits, which would use up a PBI's
+# attempts. ``tests/contract`` holds them equal to the runner's own.
+MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS = 28800
+_AGENTCORE_MODEL_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:/-]+")
+
 # Per-instance identity. Multi-ralph (Scope 1) lets several ralph
 # executors share a queue repo by namespacing the workspace queue clone
 # (``<workspace_root>/queue-<instance_id>/``) and writing a per-PBI
@@ -224,6 +242,14 @@ _TOML_KNOWN_KEYS = frozenset(
         "autobug_dedup_done_window_days",
         "autobug_severity_python_crash",
         "autobug_severity_subprocess_crash",
+        # Remote execution — see DEFAULT_CLAUDE_EXECUTION above.
+        "claude_execution",
+        "agentcore_runtime_arn",
+        "agentcore_qualifier",
+        "agentcore_git_token_secret",
+        "agentcore_model",
+        "agentcore_small_model",
+        "agentcore_poll_interval_seconds",
     }
 )
 
@@ -431,6 +457,20 @@ class ExecutorConfig:
     autobug_dedup_done_window_days: int = DEFAULT_AUTOBUG_DEDUP_DONE_WINDOW_DAYS
     autobug_severity_python_crash: str = DEFAULT_AUTOBUG_SEVERITY_PYTHON_CRASH
     autobug_severity_subprocess_crash: str = DEFAULT_AUTOBUG_SEVERITY_SUBPROCESS_CRASH
+    # Remote execution. ``claude_execution`` is ``"local"`` or
+    # ``"agentcore"``. In ``agentcore`` mode ``load_config`` requires the
+    # runtime ARN, the git token secret name, the model and the optional
+    # ``ralph[agentcore]`` extra; in ``local`` mode the ``agentcore_*``
+    # values are unused. ``agentcore_git_token_secret`` names a secret —
+    # it never holds the token itself. Without ``agentcore_small_model`` the
+    # runner uses ``agentcore_model`` for Claude Code's small model too.
+    claude_execution: str = DEFAULT_CLAUDE_EXECUTION
+    agentcore_runtime_arn: str = ""
+    agentcore_qualifier: str = DEFAULT_AGENTCORE_QUALIFIER
+    agentcore_git_token_secret: str = ""
+    agentcore_model: str = ""
+    agentcore_small_model: str = ""
+    agentcore_poll_interval_seconds: float = DEFAULT_AGENTCORE_POLL_INTERVAL_SECONDS
 
     @property
     def queue_clone_path(self) -> Path:
@@ -1076,6 +1116,91 @@ def _resolve_autobug(toml_overrides: Mapping[str, Any], source_label: str) -> _A
     )
 
 
+def _aws_library_available() -> bool:
+    """True when the optional ``boto3`` dependency can be imported."""
+    return importlib.util.find_spec("boto3") is not None
+
+
+class _RemoteSettings(NamedTuple):
+    claude_execution: str
+    agentcore_runtime_arn: str
+    agentcore_qualifier: str
+    agentcore_git_token_secret: str
+    agentcore_model: str
+    agentcore_small_model: str
+    agentcore_poll_interval_seconds: float
+
+
+def _resolve_remote(
+    toml_overrides: Mapping[str, Any], source_label: str, *, session_timeout_seconds: int
+) -> _RemoteSettings:
+    def text(name: str, default: str = "") -> str:
+        return _resolve_str(
+            name=name,
+            env_name=f"RALPH_{name.upper()}",
+            toml_value=toml_overrides.get(name),
+            default=default,
+            source_label=source_label,
+        )
+
+    settings = _RemoteSettings(
+        claude_execution=text("claude_execution", DEFAULT_CLAUDE_EXECUTION),
+        agentcore_runtime_arn=text("agentcore_runtime_arn"),
+        agentcore_qualifier=text("agentcore_qualifier", DEFAULT_AGENTCORE_QUALIFIER),
+        agentcore_git_token_secret=text("agentcore_git_token_secret"),
+        agentcore_model=text("agentcore_model"),
+        agentcore_small_model=text("agentcore_small_model"),
+        agentcore_poll_interval_seconds=_resolve_float(
+            name="agentcore_poll_interval_seconds",
+            env_name="RALPH_AGENTCORE_POLL_INTERVAL_SECONDS",
+            toml_value=toml_overrides.get("agentcore_poll_interval_seconds"),
+            default=DEFAULT_AGENTCORE_POLL_INTERVAL_SECONDS,
+            source_label=source_label,
+        ),
+    )
+    if settings.claude_execution not in _VALID_CLAUDE_EXECUTIONS:
+        raise ConfigError(
+            f"{source_label}: claude_execution={settings.claude_execution!r} "
+            f"not in {sorted(_VALID_CLAUDE_EXECUTIONS)}"
+        )
+    if settings.claude_execution == "local":
+        return settings
+    for name in ("agentcore_runtime_arn", "agentcore_git_token_secret", "agentcore_model"):
+        if not getattr(settings, name):
+            raise ConfigError(
+                f"{source_label}: {name} is required when claude_execution is 'agentcore'"
+            )
+    if not _AGENTCORE_RUNTIME_ARN_RE.fullmatch(settings.agentcore_runtime_arn):
+        raise ConfigError(
+            f"{source_label}: agentcore_runtime_arn={settings.agentcore_runtime_arn!r} "
+            "is not an AgentCore runtime ARN"
+        )
+    for name in ("agentcore_model", "agentcore_small_model"):
+        model = getattr(settings, name)
+        if model and not _AGENTCORE_MODEL_RE.fullmatch(model):
+            raise ConfigError(
+                f"{source_label}: {name}={model!r} may hold only letters, digits and . _ : / -"
+            )
+    interval = settings.agentcore_poll_interval_seconds
+    if not (math.isfinite(interval) and interval > 0):
+        raise ConfigError(
+            f"{source_label}: agentcore_poll_interval_seconds must be positive and finite "
+            f"(got {interval})"
+        )
+    if session_timeout_seconds > MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS:
+        raise ConfigError(
+            f"{source_label}: claude_session_timeout_seconds must be at most "
+            f"{MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS} when claude_execution is 'agentcore' "
+            f"(got {session_timeout_seconds})"
+        )
+    if not _aws_library_available():
+        raise ConfigError(
+            f"{source_label}: claude_execution 'agentcore' needs the AWS library; "
+            "install the optional extra ralph[agentcore]"
+        )
+    return settings
+
+
 def load_config() -> ExecutorConfig:
     """Read defaults < ``~/.ralph/config.toml`` < env, and validate.
 
@@ -1135,6 +1260,9 @@ def load_config() -> ExecutorConfig:
         autobug_severity_python_crash,
         autobug_severity_subprocess_crash,
     ) = _resolve_autobug(toml_overrides, source_label)
+    remote = _resolve_remote(
+        toml_overrides, source_label, session_timeout_seconds=claude_session_timeout_seconds
+    )
 
     return ExecutorConfig(
         queue_repo=queue_repo,
@@ -1165,6 +1293,13 @@ def load_config() -> ExecutorConfig:
         same_file_window_hours=same_file_window_hours,
         watch_mode=watch_mode,
         idle_exit_threshold=idle_exit_threshold,
+        claude_execution=remote.claude_execution,
+        agentcore_runtime_arn=remote.agentcore_runtime_arn,
+        agentcore_qualifier=remote.agentcore_qualifier,
+        agentcore_git_token_secret=remote.agentcore_git_token_secret,
+        agentcore_model=remote.agentcore_model,
+        agentcore_small_model=remote.agentcore_small_model,
+        agentcore_poll_interval_seconds=remote.agentcore_poll_interval_seconds,
         autobug_enabled=autobug_enabled,
         autobug_rate_max=autobug_rate_max,
         autobug_rate_window_minutes=autobug_rate_window_minutes,

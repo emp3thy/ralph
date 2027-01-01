@@ -1,9 +1,11 @@
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from ralph_executor.autobug import detect_python_crash, detect_subprocess_crash, emit
 from ralph_executor.autobug.compose import (
     _safe,
     _section,
@@ -11,6 +13,7 @@ from ralph_executor.autobug.compose import (
     build_frontmatter,
     build_reproduce_md,
 )
+from ralph_executor.autobug.fuses import RateLimitConfig
 from ralph_executor.autobug.types import Context
 
 
@@ -20,7 +23,7 @@ def test_safe_returns_value_when_fn_succeeds() -> None:
 
 def test_safe_returns_fallback_when_fn_raises(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger="ralph_executor.autobug.compose")
-    out = _safe(lambda: 1 / 0, "fallback")
+    out = _safe(lambda: str(1 / 0), "fallback")
     assert out == "fallback"
     assert any("autobug.compose section failed" in r.getMessage() for r in caplog.records)
 
@@ -149,3 +152,116 @@ def test_build_reproduce_md_subprocess_includes_exit_code(tmp_path: Path) -> Non
     )
     assert "Exit code: 137" in body
     assert "Killed" in body
+
+
+def _documents(ctx: Context) -> str:
+    """Both files an autobug commits to the queue repository."""
+    return build_bug_md(RuntimeError("boom"), ctx) + build_reproduce_md(
+        "autobug-abc-003",
+        trigger_kind="subprocess_crash",
+        exc=None,
+        stderr=None,
+        exit_code=1,
+        ctx=ctx,
+    )
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("RALPH_GIT_TOKEN", "hidden"),
+        ("RALPH_API_KEY", "hidden"),
+        ("RALPH_WEBHOOK_SECRET", "hidden"),
+        ("RALPH_TOPIC_ARN", "hidden"),
+        ("RALPH_AGENTCORE_MODEL", "hidden"),
+        ("RALPH_OTHER", "arn:aws-cn:s3:::hidden"),
+        ("RALPH_OTHER", "hidden-123456789012-hidden"),
+        ("GH_OWNER", "arn:aws:iam::hidden"),
+    ],
+)
+def test_env_snapshot_redacts_identifying_values(tmp_path: Path, name: str, value: str) -> None:
+    body = _documents(replace(_ctx(tmp_path), env={name: value}))
+    assert body.count(f"- {name}: <redacted>") == 2
+    assert "hidden" not in body
+
+
+def test_env_snapshot_shows_ordinary_values(tmp_path: Path) -> None:
+    env = {"RALPH_LOG_LEVEL": "DEBUG", "RALPH_BUILD": "12345678901", "GH_OWNER": "example"}
+    body = _documents(replace(_ctx(tmp_path), env=env))
+    for name, value in env.items():
+        assert body.count(f"- {name}: {value}") == 2
+
+
+ROLE_ARN = "arn:aws:sts::123456789012:assumed-role/hidden-role/hidden-session"
+DENIED = f'User: {ROLE_ARN} is not authorized on "arn:aws:bedrock:x::hidden/m" (403)'
+DENIED_SCRUBBED = 'User: <redacted> is not authorized on "<redacted>" (403)'
+
+
+def _crash_documents(tmp_path: Path, kind: str, text: str) -> tuple[str, str]:
+    """BUG.md and REPRODUCE.md as written for a crash whose output is ``text``."""
+    ctx = replace(_ctx(tmp_path), queue_root=tmp_path, env={})
+    rate_cfg = RateLimitConfig()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(emit, "_commit_and_push", lambda *_, **__: None)
+        if kind == "subprocess":
+            detect_subprocess_crash(
+                1,
+                f"first line\n{text}\n",
+                ["claude"],
+                ctx,
+                target_repo="https://github.com/example/queue",
+                severity="high",
+                rate_cfg=rate_cfg,
+            )
+        else:
+            try:
+                try:
+                    raise ValueError(text)
+                except ValueError as inner:
+                    raise RuntimeError(text) from inner
+            except RuntimeError as exc:
+                detect_python_crash(
+                    exc,
+                    ctx,
+                    target_repo="https://github.com/example/queue",
+                    severity="critical",
+                    rate_cfg=rate_cfg,
+                )
+    (pbi_dir,) = (tmp_path / ".ralph" / "inbox").iterdir()
+    bug, reproduce = (
+        (pbi_dir / name).read_text(encoding="utf-8") for name in ("BUG.md", "REPRODUCE.md")
+    )
+    return bug, reproduce
+
+
+@pytest.mark.parametrize("kind", ["subprocess", "python"])
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (DENIED, DENIED_SCRUBBED),
+        ("account 123456789012 is suspended", "account <redacted> is suspended"),
+        ("request 1234567890123 failed", "request 1234567890123 failed"),
+        ("ordinary text: exit 7, learn more", "ordinary text: exit 7, learn more"),
+    ],
+)
+def test_crash_text_is_scrubbed(tmp_path: Path, kind: str, text: str, expected: str) -> None:
+    for document in _crash_documents(tmp_path, kind, text):
+        assert expected in document
+        assert "hidden" not in document
+        assert (text in document) == (text == expected)
+
+
+def test_title_is_scrubbed_before_it_is_shortened(tmp_path: Path) -> None:
+    """Cut first, an account id would lose digits and no longer be recognised."""
+    title = build_bug_md(RuntimeError("x" * 70 + " 123456789012"), _ctx(tmp_path)).splitlines()[0]
+    assert "1234" not in title
+
+
+def test_repeat_crash_trace_is_scrubbed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit, "_commit_and_push", lambda *_, **__: None)
+    bug = tmp_path / ".ralph" / "inbox" / "autobug-abc-001" / "BUG.md"
+    bug.parent.mkdir(parents=True)
+    bug.write_text("---\noccurrences: 1\n---\n", encoding="utf-8")
+    emit.bump("autobug-abc-001", RuntimeError(DENIED), replace(_ctx(tmp_path), queue_root=tmp_path))
+    text = bug.read_text(encoding="utf-8")
+    assert DENIED_SCRUBBED in text and "hidden" not in text

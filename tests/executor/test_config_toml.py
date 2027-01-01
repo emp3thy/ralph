@@ -58,6 +58,13 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "RALPH_SAME_FILE_MIN_PRS",
         "RALPH_SAME_FILE_WINDOW_HOURS",
         "RALPH_INSTANCE_ID",
+        "RALPH_CLAUDE_EXECUTION",
+        "RALPH_AGENTCORE_RUNTIME_ARN",
+        "RALPH_AGENTCORE_QUALIFIER",
+        "RALPH_AGENTCORE_GIT_TOKEN_SECRET",
+        "RALPH_AGENTCORE_MODEL",
+        "RALPH_AGENTCORE_SMALL_MODEL",
+        "RALPH_AGENTCORE_POLL_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
     return tmp_path

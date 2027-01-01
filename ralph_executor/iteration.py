@@ -41,7 +41,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NoReturn
 
 from ralph_executor import git_ops
 from ralph_executor.claude_spawn import ClaudeOutcome, spawn_claude_p
@@ -97,6 +97,7 @@ from ralph_executor.queue_git import (
 from ralph_executor.queue_git import (
     queue_repo_root as _queue_repo_root,
 )
+from ralph_executor.remote.client import RemoteGaveUp, RemoteUnavailable
 from ralph_executor.safety import (
     AttemptCounter,
     AttemptsExceeded,
@@ -147,7 +148,11 @@ IterationOutcome = Literal[
     "halted",
     "push_conflict",
     "uncommitted_source",
+    "remote_unavailable",
 ]
+
+# A run gives up after this many ``remote_unavailable`` rounds in a row.
+REMOTE_UNAVAILABLE_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -157,6 +162,46 @@ class IterationResult:
     outcome: IterationOutcome
     pbi_id: str | None
     pr_url: str | None = None
+    detail: str | None = None  # why, for ``remote_unavailable``
+
+
+class RemoteUnavailableStreak:
+    """Counts consecutive ``remote_unavailable`` rounds and decides when to give up.
+
+    Shared by ``run_loop`` and the CLI's bounded runs. ``record`` every
+    round; while the streak is ``active`` the caller sleeps before the
+    next one.
+    """
+
+    def __init__(self) -> None:
+        self._rounds = 0
+        self._last_error: str | None = None
+
+    @property
+    def active(self) -> bool:
+        """Whether the latest round was ``remote_unavailable``."""
+        return self._rounds > 0
+
+    def record(self, result: IterationResult) -> None:
+        """Count a ``remote_unavailable`` round; any other outcome resets the count."""
+        self._rounds = self._rounds + 1 if result.outcome == "remote_unavailable" else 0
+        self._last_error = result.detail
+
+    def raise_at_limit(self) -> None:
+        """Raise ``RemoteGaveUp`` once the streak is ``REMOTE_UNAVAILABLE_LIMIT`` long."""
+        if self._rounds >= REMOTE_UNAVAILABLE_LIMIT:
+            self._give_up()
+
+    def raise_if_active(self) -> None:
+        """Raise ``RemoteGaveUp`` if a run is ending on an unreachable runner."""
+        if self.active:
+            self._give_up()
+
+    def _give_up(self) -> NoReturn:
+        rounds = "1 round" if self._rounds == 1 else f"{self._rounds} rounds"
+        raise RemoteGaveUp(
+            f"runner unreachable for {rounds} in a row; last error: {self._last_error}"
+        )
 
 
 def _run_sweep(cfg: ExecutorConfig, source: FilesystemQueueSource) -> None:
@@ -700,8 +745,10 @@ def _execute_current(
 
     ``PushRebaseConflict`` from ``_run_ralph``'s terminal-outcome moves
     or from the persist commit is downgraded to a ``push_conflict``
-    result so the loop retries next round instead of crashing. Raises
-    ``HaltedError`` when the cycle detector trips.
+    result so the loop retries next round instead of crashing.
+    ``RemoteUnavailable`` becomes a ``remote_unavailable`` result: no
+    session ran, so there is nothing to persist and no attempt to count.
+    Raises ``HaltedError`` when the cycle detector trips.
     """
     # Current occupied → run Ralph on it (attempt counter + spawn).
     # ``_run_ralph`` reaches into ``move_current_to_pending_pr`` /
@@ -721,6 +768,13 @@ def _execute_current(
             ", ".join(exc.conflict_paths) or "<unknown>",
         )
         return IterationResult(outcome="push_conflict", pbi_id=current.id)
+    except RemoteUnavailable as exc:
+        log.warning(
+            "iterate_once: remote runner unavailable for %s: %s; loop will retry next round",
+            current.id,
+            exc,
+        )
+        return IterationResult(outcome="remote_unavailable", pbi_id=current.id, detail=str(exc))
     # Persist any HISTORY.md / STUCK.md / PLAN.md edits Claude wrote
     # inside the PBI dir. The move_current_to_* paths handle their
     # own commits via git mv, but partial/error outcomes leave the
@@ -908,6 +962,9 @@ def run_loop(
     (Plan 9 Layer 3). Callers that want a gentle drain should catch
     ``HaltedError`` and surface it to the operator.
 
+    Raises ``RemoteGaveUp`` after ``REMOTE_UNAVAILABLE_LIMIT`` consecutive
+    ``remote_unavailable`` rounds; any other outcome resets that count.
+
     Scope 1 multi-ralph: acquires an OS-level exclusive lock on
     ``<workspace>/queue-<instance_id>/.ralph.lock`` before the first
     iteration and releases it on clean exit. The OS releases the lock on
@@ -939,6 +996,7 @@ def run_loop(
     try:
         count = 0
         consecutive_idle = 0
+        unavailable = RemoteUnavailableStreak()
         while True:
             try:
                 result = iterate_once(cfg)
@@ -956,6 +1014,7 @@ def run_loop(
                 consecutive_idle += 1
             else:
                 consecutive_idle = 0
+            unavailable.record(result)
             count += 1
             if max_iterations is not None and count >= max_iterations:
                 return
@@ -965,8 +1024,10 @@ def run_loop(
                     consecutive_idle,
                 )
                 return
-            # Sleep only between iterations that found nothing to do.
-            if result.outcome == "idle":
+            unavailable.raise_at_limit()
+            # Sleep only after rounds that found nothing to do or could not
+            # reach the remote runner; retrying either at once would spin.
+            if result.outcome == "idle" or unavailable.active:
                 time.sleep(cfg.iteration_sleep_seconds)
     finally:
         lock.release()

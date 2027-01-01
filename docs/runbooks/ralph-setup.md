@@ -133,6 +133,11 @@ Without these the executor exits with
 `error: git host is required but unset...` or
 `error: git_host=github but required auth value(s) missing or blank: GH_TOKEN`.
 
+The machine also needs a git identity, because ralph commits to the queue
+with plain `git commit`. Set `user.name` and `user.email` in git config,
+or export `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+`GIT_COMMITTER_EMAIL` in the shell that runs the executor.
+
 ## 5. Config reference: `~/.ralph/config.toml`
 
 Per-machine knobs. Source: `ralph_executor/user_config.py`. Written by
@@ -173,7 +178,7 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `bot_author_email` | string | `""` | `$RALPH_ADO_AUTHOR_EMAIL` (historical name; sweep is host-agnostic) | Commit/PR author email the executor uses. Sweep ignores comments authored by this address so the loop doesn't feed back into itself. |
 | `stale_days` | int (> 0) | `3` | `$RALPH_STALE_DAYS` | Staleness threshold for `pending-pr/`. PRs older than this move to `blocked/`. |
 | `bash_max_timeout_ms` | int (> 0) | `900_000` (15 min) | `$BASH_MAX_TIMEOUT_MS` | Per-bash-tool ceiling propagated to the spawned `claude` subprocess via `BASH_MAX_TIMEOUT_MS`. Claude Code's own default is 600_000 (10 min). Subprocess-scoped — not exported to ralph's parent env. |
-| `claude_session_timeout_seconds` | int (> 0) | `1200` (20 min) | `$RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS` | Per-iteration wall-clock deadline for `claude -p`. On expiry the child is killed and a synthetic `error` outcome surfaces to the loop. |
+| `claude_session_timeout_seconds` | int (> 0) | `1200` (20 min) | `$RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS` | Per-iteration wall-clock deadline for `claude -p`. On expiry the child is killed and a synthetic `error` outcome surfaces to the loop. At most `28800` (8 hours) in `agentcore` mode; `load_config` rejects more. |
 | `pr_check_poll_max_attempts` | int | `6` | `$RALPH_PR_CHECK_POLL_MAX_ATTEMPTS` | CI-green verifier budget. `max_attempts × interval_seconds` is the wall budget per iteration; timeout rolls over to `partial`. |
 | `pr_check_poll_interval_seconds` | float | `30.0` | `$RALPH_PR_CHECK_POLL_INTERVAL_SECONDS` | CI-green poll interval. |
 | `use_worktrees` | bool | `true` | `$RALPH_USE_WORKTREES` | Must be `true`. The legacy single-checkout branch-dance path is gone; `load_config` rejects `false` with a migration error. |
@@ -182,9 +187,20 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `same_file_window_hours` | float (> 0) | `24.0` | `$RALPH_SAME_FILE_WINDOW_HOURS` | Rolling window for the same-file thrashing rule. |
 | `watch_mode` | bool | `false` | `$RALPH_WATCH_MODE` | `false` → `run_loop` exits cleanly after `idle_exit_threshold` consecutive idle iterations (intended for pods / containers). `true` → legacy daemon mode (run forever, sleep on idle). |
 | `idle_exit_threshold` | int (> 0) | `2` | `$RALPH_IDLE_EXIT_THRESHOLD` | Consecutive idle iterations before drain-on-idle exit. Raise to tolerate more transient false-idles. |
+| `claude_execution` | string | `local` | `$RALPH_CLAUDE_EXECUTION` | Where each Claude session runs: `local` (a `claude -p` subprocess) or `agentcore` (a runner on AWS Bedrock AgentCore Runtime). `agentcore` needs the optional `ralph[agentcore]` extra plus `agentcore_runtime_arn`, `agentcore_git_token_secret` and `agentcore_model`; `load_config` rejects the config if any is missing. |
+| `agentcore_runtime_arn` | string | `""` | `$RALPH_AGENTCORE_RUNTIME_ARN` | ARN of the AgentCore runtime hosting the runner, e.g. `arn:aws:bedrock-agentcore:<region>:<account-id>:runtime/<runtime-id>`. Required in `agentcore` mode. |
+| `agentcore_qualifier` | string | `DEFAULT` | `$RALPH_AGENTCORE_QUALIFIER` | Runtime endpoint qualifier to invoke. |
+| `agentcore_git_token_secret` | string | `""` | `$RALPH_AGENTCORE_GIT_TOKEN_SECRET` | Name of the Secrets Manager secret holding the git token the runner uses. This is the secret's name, never the token. Required in `agentcore` mode. |
+| `agentcore_model` | string | `""` | `$RALPH_AGENTCORE_MODEL` | Model id or inference-profile ARN for the remote session. Letters, digits and `. _ : / -` only. Required in `agentcore` mode. |
+| `agentcore_small_model` | string | `""` | `$RALPH_AGENTCORE_SMALL_MODEL` | Small/fast model id for the remote session, in the same form. Optional: when unset, the runner uses `agentcore_model` for it too. |
+| `agentcore_poll_interval_seconds` | float (> 0, finite) | `5.0` | `$RALPH_AGENTCORE_POLL_INTERVAL_SECONDS` | How often ralph polls the runner for the session's result. |
 
 Precedence (lowest → highest): defaults < `~/.ralph/config.toml` <
 env < CLI flag.
+
+To set up `claude_execution = "agentcore"` (building and deploying the
+runner, IAM roles, the token secret), follow
+[`agentcore-runner.md`](agentcore-runner.md).
 
 One value is intentionally not readable from TOML:
 
@@ -210,6 +226,14 @@ runs the iteration loop.
 
 `$RALPH_RUN_ONCE` (truthy: `1`, `true`, `yes`, `on`) is equivalent to
 `--once` when `--iterations` is not supplied.
+
+### Exit code 3: remote runner unreachable
+
+Only with `claude_execution = "agentcore"`. Ralph exits 3 when the remote
+runner could not be reached in five consecutive rounds, or in the last
+round of a `--once` / `--iterations N` run. No session ran, so the PBI's
+attempts are not used up. The last AWS error is in the log. See
+[`agentcore-runner.md`](agentcore-runner.md#10-when-it-goes-wrong).
 
 ### Subcommands
 

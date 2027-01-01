@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2027-01-01-agentcore-remote-execution-design.md`
 
-**Reference code:** `docs/superpowers/plans/2027-01-01-agentcore-spike-runner-reference.py.txt` — the single-file spike runner every measurement in the spec was taken against. Tasks 8 and 9 restructure it; Task 10 deletes it.
+**Reference code:** the single-file spike runner every measurement under the spec's Assumptions was first taken against. Tasks 8 and 9 restructure it; it was removed from the repository after the acceptance run.
 
 ## Global Constraints
 

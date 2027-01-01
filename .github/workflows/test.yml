@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "ralph_executor/**"
+      - "runner/**"
       - "skills/**"
       - "scripts/**"
       - "tests/**"
@@ -14,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "ralph_executor/**"
+      - "runner/**"
       - "skills/**"
       - "scripts/**"
       - "tests/**"
@@ -68,3 +70,25 @@ jobs:
 
       - name: Run pytest
         run: uv run pytest -v --tb=short
+
+  runner-image-python:
+    name: runner on Python 3.11
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      # The runner image's python3 is 3.11; the project itself needs 3.12,
+      # so it is not installed here.
+      - name: Run the runner and contract tests
+        run: >-
+          uv run --no-project --python 3.11
+          --with pytest --with pyyaml --with requests
+          python -m pytest -v --tb=short tests/runner tests/contract

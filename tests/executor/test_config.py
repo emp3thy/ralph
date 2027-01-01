@@ -76,6 +76,13 @@ def env_minimal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "RALPH_AUTO_MERGE_CLEAN_PRS",
         "RALPH_WORKSPACE",
         "RALPH_QUEUE_BRANCH",
+        "RALPH_CLAUDE_EXECUTION",
+        "RALPH_AGENTCORE_RUNTIME_ARN",
+        "RALPH_AGENTCORE_QUALIFIER",
+        "RALPH_AGENTCORE_GIT_TOKEN_SECRET",
+        "RALPH_AGENTCORE_MODEL",
+        "RALPH_AGENTCORE_SMALL_MODEL",
+        "RALPH_AGENTCORE_POLL_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
     return tmp_path

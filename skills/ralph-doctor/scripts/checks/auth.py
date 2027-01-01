@@ -129,7 +129,7 @@ def _anthropic_probe() -> CheckResult:
 
 def _bedrock_probe() -> CheckResult:
     try:
-        import boto3  # type: ignore[import-not-found]
+        import boto3
     except ImportError as exc:
         return CheckResult(
             name="auth",
@@ -143,7 +143,7 @@ def _bedrock_probe() -> CheckResult:
         )
 
     try:
-        from botocore.config import Config  # type: ignore[import-not-found]
+        from botocore.config import Config
     except ImportError as exc:
         return CheckResult(
             name="auth",
