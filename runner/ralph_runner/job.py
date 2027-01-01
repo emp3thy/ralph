@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
@@ -229,4 +230,11 @@ def _remove_tree(root: Path) -> None:
         except OSError as exc:
             log.warning("could not remove %s: %s", path, exc)
 
-    shutil.rmtree(root, onexc=make_writable_and_retry)
+    # The image's python3 is 3.11, which has only ``onerror``.
+    if sys.version_info >= (3, 12):  # noqa: UP036
+        shutil.rmtree(root, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(
+            root,
+            onerror=lambda function, path, info: make_writable_and_retry(function, path, info[1]),
+        )

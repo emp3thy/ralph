@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
@@ -565,3 +566,20 @@ def test_ordinary_push_to_a_resumed_branch_does_not_fetch_the_history(
     assert r["git"]["pushed_by"] == "runner"
     # One fetch, to resume the branch.
     assert [args[:3] for args in commands if args[0] == "fetch"] == [("fetch", "--depth", "1")]
+
+
+def test_cleanup_works_on_the_image_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image's apt python3 is 3.11, where ``rmtree`` has no ``onexc``."""
+    remove = shutil.rmtree
+
+    def rmtree_3_11(path: Path, ignore_errors: bool = False, onerror: object = None) -> None:
+        remove(path)
+
+    monkeypatch.setattr("ralph_runner.job.sys.version_info", (3, 11, 2))
+    monkeypatch.setattr("ralph_runner.job.shutil.rmtree", rmtree_3_11)
+    root = tmp_path / "job"
+    root.mkdir()
+
+    job_module._remove_tree(root)
+
+    assert not root.exists()

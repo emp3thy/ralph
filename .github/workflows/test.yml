@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "ralph_executor/**"
+      - "runner/**"
       - "skills/**"
       - "scripts/**"
       - "tests/**"
@@ -14,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "ralph_executor/**"
+      - "runner/**"
       - "skills/**"
       - "scripts/**"
       - "tests/**"
