@@ -85,7 +85,11 @@ class JobManager:
         return {"job_id": job_id}
 
     def poll(self, job_id: str, since: int) -> dict[str, Any]:
-        """Return the events from ``since`` on; both arguments are untrusted."""
+        """Return the events from ``since`` on; both arguments are untrusted.
+
+        The caller stops at ``done``, so a finished job stays ``running``
+        until the batch reaches the last event.
+        """
         with self._lock:
             if self._job_id is None or job_id != self._job_id:
                 cursor = since if type(since) is int else 0
@@ -94,11 +98,13 @@ class JobManager:
             if type(since) is not int or since < 0:
                 return _error("bad_request", "since must be a non-negative integer")
             events = self._events[since : since + MAX_EVENTS_PER_POLL]
+            cursor = since + len(events)
+            done = self._result is not None and cursor >= len(self._events)
             return {
-                "state": "running" if self._result is None else "done",
+                "state": "done" if done else "running",
                 "events": events,
-                "next": since + len(events),
-                "result": self._result,
+                "next": cursor,
+                "result": self._result if done else None,
             }
 
     def busy(self) -> bool:

@@ -174,6 +174,38 @@ def test_poll_done_carries_result(run: Blocking) -> None:
     assert not manager.busy()
 
 
+def test_done_waits_until_every_event_is_read() -> None:
+    lines = tuple(str(number) for number in range(2 * MAX_EVENTS_PER_POLL + 51))
+    run = Blocking(events=lines)
+    manager, job_id = started(run)
+    run.release.set()
+    wait_until_idle(manager)
+
+    seen: list[str] = []
+    replies = []
+    while not replies or replies[-1]["state"] == "running":
+        replies.append(manager.poll(job_id, len(seen)))
+        seen += replies[-1]["events"]
+
+    assert seen == list(lines)
+    assert [(reply["state"], reply["result"]) for reply in replies] == [
+        ("running", None),
+        ("running", None),
+        ("done", RESULT),
+    ]
+    # The last reply was lost: asking again gives it again.
+    assert manager.poll(job_id, 2 * MAX_EVENTS_PER_POLL) == replies[-1]
+
+
+def test_a_batch_that_ends_the_list_exactly_is_done() -> None:
+    run = Blocking(events=("x",) * MAX_EVENTS_PER_POLL)
+    manager, job_id = started(run)
+    run.release.set()
+    wait_until_idle(manager)
+
+    assert manager.poll(job_id, 0)["state"] == "done"
+
+
 @pytest.mark.parametrize("since,cursor", [(0, 0), (7, 7), ("7", 0), (True, 0), (None, 0)])
 def test_poll_unknown_job(run: Blocking, since: Any, cursor: int) -> None:
     expected = {"state": "unknown", "events": [], "next": cursor, "result": None}
