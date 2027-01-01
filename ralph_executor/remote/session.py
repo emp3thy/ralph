@@ -181,9 +181,17 @@ def _log_session_facts(pbi: PBI, result: Mapping[str, Any]) -> None:
             claude.get("compactions"),
         )
     git = result.get("git")
-    uncommitted = git.get("uncommitted") if isinstance(git, dict) else None
-    if uncommitted:
+    if not isinstance(git, dict):
+        return
+    if uncommitted := git.get("uncommitted"):
         log.warning("remote session for PBI %s left uncommitted files: %s", pbi.id, uncommitted)
+    if stray_head := git.get("stray_head"):
+        log.warning(
+            "remote session for PBI %s ended with HEAD at %s, not at the tip of the job branch; "
+            "the runner did not push commits that are only there",
+            pbi.id,
+            stray_head,
+        )
 
 
 def _take_result(

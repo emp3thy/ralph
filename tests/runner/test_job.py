@@ -128,6 +128,63 @@ def test_commits_are_pushed_when_claude_leaves_another_branch_checked_out(
     assert "a.md" in origin.files(BRANCH)
 
 
+STRAY = "not at the tip"
+
+
+@pytest.mark.parametrize("target", ["--detach", "-b other"])
+def test_commits_off_the_job_branch_are_reported_not_pushed(
+    origin: Origin, run: Run, target: str
+) -> None:
+    events: list[str] = []
+    r = run(
+        'commit("a.md"); ' + f'git("checkout", "-q", *"{target}".split()); '
+        'commit("b.md"); commit("c.md"); '
+        'sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(); '
+        '(pbi / "sha").write_text(sha); finish()',
+        on_event=events.append,
+    )
+    stray = r["pbi_files"]["sha"]
+    assert r["runner_error"] is None
+    assert r["git"]["stray_head"] == stray
+    assert r["git"]["pushed_by"] == "runner"
+    (line,) = [event for event in events if STRAY in event]
+    assert stray[:7] in line and stray not in line
+    assert "2 commit(s)" in line
+    assert "a.md" in origin.files(BRANCH) and "b.md" not in origin.files(BRANCH)
+    assert origin.sha("other") is None
+
+
+def test_stray_commits_are_reported_when_the_job_branch_has_none(run: Run) -> None:
+    r = run('git("checkout", "-q", "--detach"); commit("a.md"); finish()')
+    assert r["git"]["pushed_by"] == "nothing to push"
+    assert r["git"]["stray_head"]
+
+
+def test_stray_commits_are_reported_when_the_job_branch_is_gone(run: Run) -> None:
+    events: list[str] = []
+    r = run('commit("a.md"); git("branch", "-m", "renamed"); finish()', on_event=events.append)
+    assert r["runner_error"]["stage"] == "push"
+    assert r["git"]["stray_head"]
+    assert any(STRAY in event and "1 commit(s)" in event for event in events)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "finish()",
+        'commit("a.md"); finish()',
+        # Detached, but what it holds is the job branch on the origin.
+        'git("checkout", "-q", "--detach"); commit("a.md"); '
+        f'git("push", "-q", "origin", "HEAD:refs/heads/{BRANCH}"); finish()',
+    ],
+)
+def test_head_at_the_job_branch_is_not_stray(run: Run, body: str) -> None:
+    events: list[str] = []
+    r = run(body, on_event=events.append)
+    assert r["git"]["stray_head"] is None
+    assert not [event for event in events if STRAY in event]
+
+
 def test_pbi_files_round_trip(make_job: MakeJob, run: Run) -> None:
     files = {"PBI.md": "a\r\nb\né", "HISTORY.md": "h", "notes/deep/n.md": "n", "GONE.md": "g"}
     r = run(

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 TOKEN_ENV_NAME = "RALPH_GIT_TOKEN"
@@ -178,6 +178,19 @@ def push_branch(clone: Path, branch: str, *, env: Mapping[str, str]) -> None:
 def commits_since(clone: Path, start: str, end: str, *, env: Mapping[str, str]) -> list[str]:
     """Return one line per commit in ``start..end``, newest first."""
     return _git("log", "--oneline", f"{start}..{end}", cwd=clone, env=env).splitlines()
+
+
+def head_sha(clone: Path, *, env: Mapping[str, str]) -> str:
+    return _git("rev-parse", "--verify", "HEAD", cwd=clone, env=env).strip()
+
+
+def count_commits_missing_from(
+    clone: Path, sha: str, tips: Sequence[str], *, env: Mapping[str, str]
+) -> int:
+    """Return how many commits of ``sha`` are in none of ``tips``."""
+    # --ignore-missing: the origin's tip may never have been fetched.
+    args = ("rev-list", "--ignore-missing", "--count", sha, "--not", *tips)
+    return int(_git(*args, cwd=clone, env=env))
 
 
 def uncommitted_files(clone: Path, *, env: Mapping[str, str]) -> list[str]:

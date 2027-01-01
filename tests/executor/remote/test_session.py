@@ -275,6 +275,22 @@ def test_usage_and_uncommitted_files_are_logged(
     assert "?? scratch.txt" in _warnings(caplog)
 
 
+def test_commits_off_the_job_branch_are_a_warning(
+    run: Runner, caplog: pytest.LogCaptureFixture
+) -> None:
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    assert run(FakeClient([done(git={"stray_head": sha})])).exit_code == 0
+    assert sha in _warnings(caplog)
+
+
+@pytest.mark.parametrize("git", [None, {}, {"stray_head": None}])
+def test_no_stray_head_is_not_a_warning(
+    run: Runner, caplog: pytest.LogCaptureFixture, git: dict[str, Any] | None
+) -> None:
+    run(FakeClient([done(git=git)]))
+    assert _warnings(caplog) == ""
+
+
 def test_poll_cursor_advances(run: Runner) -> None:
     fake = FakeClient(
         [
@@ -513,6 +529,14 @@ def test_hostile_returned_path_is_an_error(run: Runner, pbi_dir: Path) -> None:
     assert not (pbi_dir.parent / "evil").exists()
     assert (pbi_dir / "PBI.md").read_bytes() == b"body\n"
     assert fake.stopped == 1
+
+
+def test_returned_path_that_is_not_utf8_is_an_error(run: Runner, pbi_dir: Path) -> None:
+    r = run(FakeClient([done(pbi_files={"PBI.md": "changed\n", "bad-\udcff.md": "x"})]))
+    assert (r.exit_code, r.claude_failed) == (1, False)
+    assert "udcff" in r.stderr
+    r.stderr.encode("utf-8")
+    assert (pbi_dir / "PBI.md").read_bytes() == b"body\n"
 
 
 # --- stopping ---------------------------------------------------------------

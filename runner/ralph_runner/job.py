@@ -117,6 +117,7 @@ def _run_session(
         "pushed_by": None,
         "commits": [],
         "uncommitted": [],
+        "stray_head": None,
     }
     result["git"] = report
 
@@ -141,8 +142,10 @@ def _run_session(
         _push_what_is_left(job.branch, report, clone, env)
     except GitError as exc:
         _list_changes(report, clone, env)
+        _report_stray_head(report, clone, env, on_event)
         raise _StageFailed("push", str(exc)) from exc
     _list_changes(report, clone, env)
+    _report_stray_head(report, clone, env, on_event)
 
 
 def _push_what_is_left(
@@ -178,6 +181,31 @@ def _list_changes(report: dict[str, Any], clone: Path, env: dict[str, str]) -> N
         report["uncommitted"] = gitops.uncommitted_files(clone, env=env)
     except (GitError, OSError) as exc:
         log.warning("could not list the uncommitted files: %s", exc)
+
+
+def _report_stray_head(
+    report: dict[str, Any], clone: Path, env: dict[str, str], on_event: Callable[[str], None]
+) -> None:
+    """Say so when Claude ended off the job branch: what it committed there is not pushed.
+
+    The job branch's tip is the local one or the origin's, since Claude can
+    push without moving the local branch. This only informs, like
+    :func:`_list_changes`.
+    """
+    try:
+        head = gitops.head_sha(clone, env=env)
+        if head in (report["head_sha"], report["remote_sha"]):
+            return
+        report["stray_head"] = head
+        tips = [report[name] for name in ("start_sha", "head_sha", "remote_sha") if report[name]]
+        count = gitops.count_commits_missing_from(clone, head, tips, env=env)
+    except (GitError, OSError) as exc:
+        log.warning("could not compare HEAD with the job branch: %s", exc)
+        return
+    on_event(
+        f"runner: HEAD is at {head[:7]}, not at the tip of {report['branch']}; "
+        f"{count} commit(s) there are not on the job branch and are not pushed"
+    )
 
 
 def _write_pbi_files(pbi_dir: Path, files: dict[str, str]) -> None:
