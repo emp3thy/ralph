@@ -51,7 +51,13 @@ from ralph_executor.gh_queries import (
 from ralph_executor.gh_queries import (
     wait_for_pr_checks as _wait_for_pr_checks,
 )
-from ralph_executor.outcome import ClaudeOutcome, OutcomeKind, PrCheckState, classify_outcome
+from ralph_executor.outcome import (
+    ClaudeOutcome,
+    OutcomeKind,
+    PrCheckState,
+    SessionResult,
+    classify_outcome,
+)
 from ralph_executor.prompt_composer import compose_prompt
 from ralph_executor.subprocess_utils import popen_text
 from ralph_executor.types import PBI
@@ -410,38 +416,16 @@ def _build_subprocess_env(
     return env
 
 
-def spawn_claude_p(
+def _run_local_session(
     cfg: ExecutorConfig,
     pbi: PBI,
-    *,
-    cwd: Path | None = None,
-    pbi_dir: Path | None = None,
-) -> ClaudeOutcome:
-    """Run ``claude -p`` against the PBI and return a classified outcome.
+    effective_cwd: Path,
+    effective_pbi_dir: Path,
+) -> SessionResult:
+    """Run ``claude -p`` as a local subprocess and capture its result.
 
-    Tees Claude's stdout and stderr to the executor's logger live (so the
-    operator sees Claude's progress between iteration markers) while ALSO
-    accumulating the streams into ``outcome.stdout`` / ``outcome.stderr``
-    for the classifier and downstream diagnostics.
-
-    ``cwd`` overrides the subprocess working directory. When omitted,
-    falls back to ``pbi.work_worktree`` (set by ``_claim_pbi`` in
-    multi-target mode so Claude runs inside the target's per-PBI
-    worktree). If neither override is supplied the call raises
-    ``ConfigError`` — the per-PBI worktree must be materialised by
-    ``_claim_pbi`` or the resume path in ``iterate_once`` before Claude
-    can be spawned.
-
-    ``pbi_dir`` overrides the on-disk PBI directory the spawned Claude
-    reads/writes; defaults to ``pbi.path`` when omitted. The loop passes
-    the absolute path under the queue worktree so Claude finds
-    ``.ralph/current/<id>/`` even though its cwd is the work worktree.
-    The value is forwarded both as the ``RALPH_PBI_DIR`` environment
-    variable and as the path substituted into the prompt.
-
-    Both overrides are validated as existing directories before exec so
-    a misconfigured worktree fails fast with a clear error rather than
-    crashing the spawned Claude with a confusing read failure.
+    Tees Claude's stdout and stderr to the executor's logger live while
+    accumulating both streams into the returned ``SessionResult``.
 
     On KeyboardInterrupt or any other exception from ``proc.wait()``, the
     child process is killed and the tee threads are joined before the
@@ -449,7 +433,6 @@ def spawn_claude_p(
     block interpreter shutdown indefinitely on a pipe read that nobody
     can fulfil. ``daemon=True`` is set as a belt-and-braces guard.
     """
-    effective_cwd, effective_pbi_dir = _resolve_spawn_paths(pbi, cwd, pbi_dir)
     argv = _build_argv(cfg, pbi_dir=effective_pbi_dir, pbi=pbi)
     env = _build_subprocess_env(cfg, pbi, effective_pbi_dir)
     log.info("spawning %s for PBI %s", argv[0], pbi.id)
@@ -548,7 +531,31 @@ def spawn_claude_p(
     stdout_text = "".join(stdout_buf)
     stderr_text = "".join(stderr_buf)
     duration = time.monotonic() - start
+    return SessionResult(
+        stdout=stdout_text,
+        stderr=stderr_text,
+        exit_code=returncode,
+        duration_seconds=duration,
+        claude_failed=returncode != 0,
+        command=argv,
+        env=env,
+    )
 
+
+def _finish_session(
+    cfg: ExecutorConfig,
+    pbi: PBI,
+    effective_cwd: Path,
+    effective_pbi_dir: Path,
+    session: SessionResult,
+) -> ClaudeOutcome:
+    """Turn a finished session into a classified outcome.
+
+    Looks up the PR for the PBI's feature branch, waits for its required
+    checks, classifies, and reports a crash to autobug. Autobug only runs
+    when Claude itself failed (``session.claude_failed``); an ``error``
+    caused by the machinery around the session is not a Claude crash.
+    """
     # Resolve PR state via gh AFTER Claude exits — this is the source of
     # truth for the "did Claude create a PR?" decision. stdout parsing
     # would be unreliable (PROMPT.md doesn't mandate a marker line and
@@ -578,10 +585,10 @@ def spawn_claude_p(
             )
     outcome = classify_outcome(
         pbi_dir=effective_pbi_dir,
-        stdout=stdout_text,
-        stderr=stderr_text,
-        exit_code=returncode,
-        duration_seconds=duration,
+        stdout=session.stdout,
+        stderr=session.stderr,
+        exit_code=session.exit_code,
+        duration_seconds=session.duration_seconds,
         pr_url=pr_url,
         pr_check_state=pr_check_state,
         pr_check_failed_names=pr_check_failed_names,
@@ -589,7 +596,7 @@ def spawn_claude_p(
     # Autobug subprocess wire: surface a non-zero / timeout exit as a bug
     # PBI. No-op-safe — every failure path in the autobug code is
     # swallowed and logged; the original outcome is always returned.
-    if outcome.kind == "error" and getattr(cfg, "autobug_enabled", True):
+    if outcome.kind == "error" and session.claude_failed and getattr(cfg, "autobug_enabled", True):
         try:
             from datetime import UTC, datetime
 
@@ -598,7 +605,7 @@ def spawn_claude_p(
             ctx = autobug.Context(
                 queue_root=cfg.queue_clone_path,
                 state_dir=cfg.queue_clone_path / ".ralph" / "state",
-                env=dict(env),
+                env=dict(session.env),
                 now=datetime.now(tz=UTC),
                 ralph_sha=os.environ.get("RALPH_SHA", "<unknown>"),
                 bot_author_email=cfg.bot_author_email,
@@ -610,9 +617,9 @@ def spawn_claude_p(
             from ralph_executor.autobug.fuses import RateLimitConfig
 
             autobug.detect_subprocess_crash(
-                exit_code=returncode,
-                stderr=stderr_text,
-                command=argv,
+                exit_code=session.exit_code,
+                stderr=session.stderr,
+                command=session.command,
                 ctx=ctx,
                 target_repo=cfg.queue_repo,
                 severity=cfg.autobug_severity_subprocess_crash,
@@ -625,3 +632,41 @@ def spawn_claude_p(
         except BaseException as inner:  # noqa: BLE001 — no-op-safe by design
             log.warning("autobug subprocess wire failed: %s", inner)
     return outcome
+
+
+def spawn_claude_p(
+    cfg: ExecutorConfig,
+    pbi: PBI,
+    *,
+    cwd: Path | None = None,
+    pbi_dir: Path | None = None,
+) -> ClaudeOutcome:
+    """Run ``claude -p`` against the PBI and return a classified outcome.
+
+    Tees Claude's stdout and stderr to the executor's logger live (so the
+    operator sees Claude's progress between iteration markers) while ALSO
+    accumulating the streams into ``outcome.stdout`` / ``outcome.stderr``
+    for the classifier and downstream diagnostics.
+
+    ``cwd`` overrides the subprocess working directory. When omitted,
+    falls back to ``pbi.work_worktree`` (set by ``_claim_pbi`` in
+    multi-target mode so Claude runs inside the target's per-PBI
+    worktree). If neither override is supplied the call raises
+    ``ConfigError`` — the per-PBI worktree must be materialised by
+    ``_claim_pbi`` or the resume path in ``iterate_once`` before Claude
+    can be spawned.
+
+    ``pbi_dir`` overrides the on-disk PBI directory the spawned Claude
+    reads/writes; defaults to ``pbi.path`` when omitted. The loop passes
+    the absolute path under the queue worktree so Claude finds
+    ``.ralph/current/<id>/`` even though its cwd is the work worktree.
+    The value is forwarded both as the ``RALPH_PBI_DIR`` environment
+    variable and as the path substituted into the prompt.
+
+    Both overrides are validated as existing directories before exec so
+    a misconfigured worktree fails fast with a clear error rather than
+    crashing the spawned Claude with a confusing read failure.
+    """
+    effective_cwd, effective_pbi_dir = _resolve_spawn_paths(pbi, cwd, pbi_dir)
+    session = _run_local_session(cfg, pbi, effective_cwd, effective_pbi_dir)
+    return _finish_session(cfg, pbi, effective_cwd, effective_pbi_dir, session)

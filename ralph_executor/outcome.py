@@ -28,6 +28,19 @@ PrCheckState = Literal["pass", "fail", "pending", "error"]
 
 
 @dataclass(frozen=True)
+class SessionResult:
+    """What a session runner hands to the finish step in ``claude_spawn``."""
+
+    stdout: str
+    stderr: str
+    exit_code: int
+    duration_seconds: float
+    claude_failed: bool  # Claude itself exited non-zero or was killed at the timeout
+    command: list[str]  # what autobug records as the crashed command
+    env: dict[str, str]  # what autobug records as the environment
+
+
+@dataclass(frozen=True)
 class ClaudeOutcome:
     """Result of a single ``claude -p`` invocation against the current PBI."""
 
