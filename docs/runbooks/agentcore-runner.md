@@ -266,8 +266,10 @@ aws codebuild batch-get-builds --region "$AWS_REGION" --ids <build-id> \
 Correct result: `start-build` prints a build `id`; the second command
 eventually prints `"SUCCEEDED"`.
 
-The image takes two build arguments, `CLAUDE_CODE_VERSION` and
-`RALPH_GIT_HOST` (keep `github`).
+The image takes four build arguments: `CLAUDE_CODE_VERSION`,
+`RALPH_GIT_HOST` (keep `github`), and `GH_VERSION` with `GH_SHA256`, which
+change together. A digest that does not match the `gh` download fails the
+build.
 
 ## 6. Create the runtime
 

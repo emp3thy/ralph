@@ -90,7 +90,26 @@ def test_installs_git_gh_boto3_requests(instructions: Structure) -> None:
     for package in ("python3", "python3-boto3", "python3-requests", "git", "ca-certificates"):
         assert re.search(rf"\s{package}\s", runs), package
     assert re.search(r"\sprocps\s", runs)
-    assert "gh_2.63.2_linux_arm64" in runs
+
+
+def test_gh_archive_is_checked_before_it_is_unpacked(instructions: Structure) -> None:
+    args = values(instructions, "ARG")
+    assert "GH_VERSION=2.63.2" in args
+    assert "GH_SHA256=0f31e2a8549c64b5c1679f0b99ce5e0dac7c91da9e86f6246adb8805b0f0b4bb" in args
+    assert values(instructions, "ADD") == [
+        "https://github.com/cli/cli/releases/download/v${GH_VERSION}/"
+        "gh_${GH_VERSION}_linux_arm64.tar.gz /tmp/gh.tar.gz"
+    ]
+    (run,) = [run for run in values(instructions, "RUN") if "/tmp/gh.tar.gz" in run]
+    steps = [step.strip() for step in run.split("&&")]
+    assert steps[0] == 'echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c -'
+    assert steps[1].startswith("tar -xzf /tmp/gh.tar.gz")
+    assert "gh_${GH_VERSION}_linux_arm64/bin/gh" in run
+
+
+def test_no_dockerfile_frontend_is_pulled() -> None:
+    """A ``# syntax=`` line makes the build fetch a frontend image from Docker Hub."""
+    assert "syntax=" not in DOCKERFILE.read_text(encoding="utf-8")
 
 
 def test_build_context_keeps_what_the_image_copies() -> None:
