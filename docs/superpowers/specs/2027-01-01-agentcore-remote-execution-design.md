@@ -468,7 +468,7 @@ Each is open to correction.
 
 ### Acceptance run, 2027-01-01
 
-A docs-only feature PBI with a three-step plan, run with
+A docs-only work item with a three-step plan, run with
 `claude_execution = "agentcore"` and `--iterations 6`, on an image built
 from commit `8e3079c`. Exit code 0: three working iterations, then three
 `idle` ones.
@@ -483,6 +483,10 @@ Each session took about 40 seconds from job start to result, with no
 compactions. The PR changed only the one docs file, its commits carried
 the ralph host's git identity and its checks passed. The PBI ended in
 `pending-pr/` with every plan step ticked and three `HISTORY.md` records.
+The write-back of the returned PBI files worked on a Windows ralph host.
+No "uncommitted", "stray HEAD" or "remote session lost" line appeared. No
+`PR-LINK.md` was written because the sweep was off for the run, which is
+the same as in local mode.
 
 Failure checks:
 
@@ -502,3 +506,5 @@ Not verified by this run:
 - How AgentCore surfaces a non-200 reply from the runner.
 - Bedrock access or quota failures inside a session.
 - A session long enough to approach the runtime's maximum lifetime.
+- The log group prefix.
+- Whether the platform provides `AWS_REGION` by itself.

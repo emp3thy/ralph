@@ -290,8 +290,9 @@ Lifecycle settings:
 The runner takes its region from `AWS_REGION`, then `AWS_DEFAULT_REGION`,
 and ends every job with an error when neither is set. Set `AWS_REGION`
 explicitly in the runtime's environment variables, as the create and update
-commands here do; this works. Whether the platform provides it by itself
-has not been tested.
+commands here do. Setting it on an update works; passing it at create time
+is **unverified**. Whether the platform provides it by itself has not been
+tested.
 
 A single synchronous request is limited to 15 minutes. Ralph starts the
 job and then polls, so a session can run longer than that.
@@ -306,6 +307,8 @@ aws bedrock-agentcore-control create-agent-runtime --region "$AWS_REGION" \
     --lifecycle-configuration idleRuntimeSessionTimeout=300,maxLifetime=3600 \
     --environment-variables AWS_REGION="$AWS_REGION"
 ```
+
+`--environment-variables` on this create command is **unverified**.
 
 Correct result: JSON with `agentRuntimeArn` and `agentRuntimeId`. Keep
 both. Then wait for the `DEFAULT` endpoint:
@@ -334,7 +337,7 @@ aws bedrock-agentcore-control update-agent-runtime --region "$AWS_REGION" \
     --environment-variables AWS_REGION="$AWS_REGION"
 ```
 
-Correct result: JSON with a higher `agentRuntimeVersion`. It takes 2 to 4
+Correct result: JSON with a higher `agentRuntimeVersion`. It takes 2 to 3.5
 minutes to go live. Repeat `get-agent-runtime-endpoint`: `status` is
 `UPDATING`, with the old `liveVersion`, until it turns `READY` and
 `liveVersion` equals the new version.
@@ -436,7 +439,7 @@ uv run ralph-executor --iterations 2
 Correct result: in the second iteration the log shows `remote job <id>
 started for PBI <pbi-id> on branch <branch>`, then `[claude]` progress
 lines, then `remote session for PBI <pbi-id>: turns=... cost_usd=...`. The
-first call of a session takes 2 to 5 seconds; later calls take a fraction
+first call of a session takes about 2 to 5 seconds; later calls take a fraction
 of a second.
 
 ## 10. When it goes wrong
