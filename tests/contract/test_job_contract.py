@@ -17,7 +17,9 @@ from ralph_executor.types import PBI, PBIType
 from ralph_executor.url_utils import TargetRepoInfo
 from ralph_runner import contract
 from ralph_runner.contract import validate_job
+from ralph_runner.job import run_job
 from tests.executor.conftest import _build_minimal_cfg
+from tests.runner.conftest import TOKEN, build_fake_claude, build_origin, raw_job
 
 STANDING_PROMPT = "# Ralph\n\nWork one PBI.\n\n- Read `PBI.md`.\n- Commit your work.\n"
 
@@ -83,3 +85,34 @@ def test_constants_agree() -> None:
     assert work_package.CONTRACT_VERSION == contract.CONTRACT_VERSION
     assert work_package.ALLOWED_ENV_NAMES == contract.ALLOWED_ENV_NAMES
     assert contract.PERMISSION_MODES == config._VALID_CLAUDE_PERMISSION_MODES
+
+
+def test_runner_result_applies_to_ralph_pbi_dir(tmp_path: Path) -> None:
+    pbi_dir = tmp_path / "WI-1"
+    (pbi_dir / "notes").mkdir(parents=True)
+    (pbi_dir / "PBI.md").write_bytes(b"body\r\n")
+    (pbi_dir / "HISTORY.md").write_bytes(b"first\r\n")
+    (pbi_dir / "notes" / "old.md").write_bytes(b"old")
+    (pbi_dir / "CLAIM.json").write_bytes(b"{}")
+    origin = build_origin(tmp_path)
+    job = validate_job(
+        raw_job(origin.url, pbi_files=read_pbi_files(pbi_dir)), allow_local_repo=True
+    )
+    fake = build_fake_claude(
+        tmp_path / "fake_claude.py",
+        """
+        with open(pbi / "HISTORY.md", "ab") as handle:
+            handle.write(b"second")
+        (pbi / "STUCK.md").write_bytes(b"stuck")
+        (pbi / "notes" / "old.md").unlink()
+        finish()
+        """,
+    )
+
+    result = run_job(job, token=TOKEN, work_root=tmp_path / "work", claude_command=fake)
+    returned = json.loads(json.dumps(result))["pbi_files"]
+    work_package.apply_pbi_files(pbi_dir, sent=job.pbi_files, returned=returned)
+
+    assert read_pbi_files(pbi_dir) == returned
+    assert returned == {"PBI.md": "body\r\n", "HISTORY.md": "first\r\nsecond", "STUCK.md": "stuck"}
+    assert (pbi_dir / "CLAIM.json").read_bytes() == b"{}"
