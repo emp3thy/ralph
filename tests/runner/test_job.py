@@ -188,6 +188,41 @@ def test_head_with_nothing_to_lose_is_not_stray(run: Run, body: str) -> None:
     assert not [event for event in events if STRAY in event]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Nothing happens on the job branch; main is as the origin has it.
+        'git("checkout", "-q", "main"); finish()',
+        # Work goes to the job branch first, then main is checked out.
+        'commit("step2.md"); git("checkout", "-q", "main"); finish()',
+    ],
+)
+def test_resumed_job_left_on_main_is_not_stray(origin: Origin, run: Run, body: str) -> None:
+    origin.add_branch(BRANCH, "step1.md")
+    events: list[str] = []
+    r = run(body, on_event=events.append)
+    assert r["claude"]["exit_code"] == 0, r["claude"]["stderr_tail"]
+    assert r["git"]["resumed"] is True
+    assert r["git"]["stray_head"] is None
+    assert not [event for event in events if STRAY in event]
+
+
+@pytest.mark.parametrize(
+    "move", ['git("checkout", "-q", "--detach"); ', 'git("checkout", "-q", "main"); ']
+)
+def test_resumed_job_still_reports_commits_off_the_job_branch(
+    origin: Origin, run: Run, move: str
+) -> None:
+    origin.add_branch(BRANCH, "step1.md")
+    events: list[str] = []
+    r = run(move + 'commit("a.md"); finish()', on_event=events.append)
+    assert r["claude"]["exit_code"] == 0, r["claude"]["stderr_tail"]
+    assert r["git"]["resumed"] is True
+    assert r["git"]["stray_head"]
+    (line,) = [event for event in events if STRAY in event]
+    assert "1 commit(s)" in line
+
+
 def test_pbi_files_round_trip(make_job: MakeJob, run: Run) -> None:
     files = {"PBI.md": "a\r\nb\né", "HISTORY.md": "h", "notes/deep/n.md": "n", "GONE.md": "g"}
     r = run(

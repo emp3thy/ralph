@@ -186,7 +186,7 @@ def _list_changes(report: dict[str, Any], clone: Path, env: dict[str, str]) -> N
 def _report_stray_head(
     report: dict[str, Any], clone: Path, env: dict[str, str], on_event: Callable[[str], None]
 ) -> None:
-    """Say so when HEAD holds commits that the job branch has neither here nor on the origin.
+    """Say so when HEAD holds commits that are on neither the job branch nor an origin ref.
 
     They are not pushed and go with the clone. This only informs, like
     :func:`_list_changes`.

@@ -187,9 +187,11 @@ def head_sha(clone: Path, *, env: Mapping[str, str]) -> str:
 def count_commits_missing_from(
     clone: Path, sha: str, tips: Sequence[str], *, env: Mapping[str, str]
 ) -> int:
-    """Return how many commits of ``sha`` are in none of ``tips``."""
+    """Return how many commits of ``sha`` are in none of ``tips`` and on no origin ref."""
     # --ignore-missing: the origin's tip may never have been fetched.
-    args = ("rev-list", "--ignore-missing", "--count", sha, "--not", *tips)
+    # --remotes=origin: in a shallow clone the tips need not lead to the origin's
+    # main, so its commits have to be excluded by name.
+    args = ("rev-list", "--ignore-missing", "--count", sha, "--not", *tips, "--remotes=origin")
     return int(_git(*args, cwd=clone, env=env))
 
 
