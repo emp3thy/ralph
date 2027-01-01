@@ -59,6 +59,7 @@ from ralph_executor.outcome import (
     classify_outcome,
 )
 from ralph_executor.prompt_composer import compose_prompt
+from ralph_executor.remote.session import run_remote_session
 from ralph_executor.subprocess_utils import popen_text
 from ralph_executor.types import PBI
 
@@ -542,6 +543,42 @@ def _run_local_session(
     )
 
 
+def _remote_job_env(cfg: ExecutorConfig, pbi: PBI) -> dict[str, str]:
+    """Build the environment that travels to the remote runner.
+
+    Carries the same values ``_build_subprocess_env`` sets for these
+    names, built only from ``cfg`` and ``pbi``: nothing is read from
+    ``os.environ``, so no host setting or secret can leave this machine.
+    """
+    env = {"BASH_MAX_TIMEOUT_MS": str(cfg.bash_max_timeout_ms)}
+    if pbi.target_info is not None:
+        env["BETTER_MEMORY_PROJECT"] = pbi.target_info.name
+    if _pbi_frontmatter_has_signature(pbi):
+        env["RALPH_AUTOBUG_DEPTH"] = "1"
+    return env
+
+
+def _run_remote_session(
+    cfg: ExecutorConfig,
+    pbi: PBI,
+    effective_cwd: Path,
+    effective_pbi_dir: Path,
+) -> SessionResult:
+    """Run the session on the AgentCore runner instead of a local subprocess.
+
+    Raises ``RemoteUnavailable`` when the job could not be started.
+    """
+    standing_prompt = compose_prompt(_queue_repo_root_for_spawn(cfg) / "prompt", pbi.type)
+    return run_remote_session(
+        cfg,
+        pbi,
+        worktree=effective_cwd,
+        pbi_dir=effective_pbi_dir,
+        standing_prompt=standing_prompt,
+        job_env=_remote_job_env(cfg, pbi),
+    )
+
+
 def _finish_session(
     cfg: ExecutorConfig,
     pbi: PBI,
@@ -666,7 +703,12 @@ def spawn_claude_p(
     Both overrides are validated as existing directories before exec so
     a misconfigured worktree fails fast with a clear error rather than
     crashing the spawned Claude with a confusing read failure.
+
+    With ``cfg.claude_execution == "agentcore"`` the session runs on the
+    remote runner instead; everything after it is shared. Raises
+    ``RemoteUnavailable`` when that runner could not be reached.
     """
     effective_cwd, effective_pbi_dir = _resolve_spawn_paths(pbi, cwd, pbi_dir)
-    session = _run_local_session(cfg, pbi, effective_cwd, effective_pbi_dir)
+    run_session = _run_remote_session if cfg.claude_execution == "agentcore" else _run_local_session
+    session = run_session(cfg, pbi, effective_cwd, effective_pbi_dir)
     return _finish_session(cfg, pbi, effective_cwd, effective_pbi_dir, session)

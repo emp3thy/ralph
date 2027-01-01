@@ -65,6 +65,7 @@ from ralph_executor.host_select import (
     prepare_host_environment,
 )
 from ralph_executor.iteration import _pr_skill_scripts_path, iterate_once, run_loop
+from ralph_executor.remote.client import RemoteGaveUp
 from ralph_executor.sweep.reconcile import reconcile_all, reconcile_stale_current_all
 from ralph_executor.sweep.runner import SweepConfig, SweepContext
 from ralph_executor.sweep.types import CurrentReconcileReport, ReconcileReport
@@ -502,6 +503,9 @@ def run_loop_with_autobug(cfg: ExecutorConfig) -> int:
        so the operator sees the original traceback.
     3. ``KeyboardInterrupt`` short-circuits cleanly and does NOT trigger
        autobug emission.
+    4. ``RemoteGaveUp`` (the remote runner stayed unreachable) is an
+       operator problem, not a crash: it is logged and returns 3 without
+       autobug emission.
     """
     from ralph_executor.safety.halt import HaltedError
 
@@ -529,6 +533,9 @@ def run_loop_with_autobug(cfg: ExecutorConfig) -> int:
         # KeyboardInterrupt path: log and exit 0.
         log.warning("halt sentinel active: %s -- exiting", halted)
         return 0
+    except RemoteGaveUp as exc:
+        log.error("giving up on the remote runner: %s", exc)
+        return 3
     except BaseException as original_exc:
         if getattr(cfg, "autobug_enabled", True) and not getattr(
             original_exc, "__autobug_emitted__", False
