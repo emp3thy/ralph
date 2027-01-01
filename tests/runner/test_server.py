@@ -323,8 +323,23 @@ def test_other_methods_get_a_json_reply(served: tuple[ThreadingHTTPServer, JobMa
     assert reply["error"]["code"] == "bad_request"
 
 
+def test_the_largest_job_ralph_sends_is_accepted(
+    served: tuple[ThreadingHTTPServer, JobManager], run: Blocking
+) -> None:
+    # 1 MB of UTF-8; the client's ASCII escaping makes it three times as long.
+    text = "\u00e9" * 500_000
+    body = json.dumps({"action": "start", "job": job_request(pbi_files={"PBI.md": text})}).encode()
+    assert len(body) > 3_000_000
+
+    status, reply = request(served[0], "POST", "/invocations", body)
+
+    assert status == 200 and reply["job_id"]
+    assert run.emitted.wait(10)
+    assert run.jobs[0].pbi_files == {"PBI.md": text}
+
+
 def test_request_over_the_limit_is_413(served: tuple[ThreadingHTTPServer, JobManager]) -> None:
-    status, reply = request(served[0], "POST", "/invocations", b" " * 2_000_001)
+    status, reply = request(served[0], "POST", "/invocations", b" " * 8_000_001)
     assert status == 413
     assert reply["error"]["code"] == "bad_request"
 

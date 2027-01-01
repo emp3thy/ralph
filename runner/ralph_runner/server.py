@@ -26,7 +26,9 @@ from ralph_runner.secrets import read_git_token
 log = logging.getLogger(__name__)
 
 MAX_EVENTS_PER_POLL = 200
-_MAX_REQUEST_BYTES = 2_000_000
+# Ralph sends up to 1 MB of PBI files plus the prompt, and JSON escaping can
+# multiply that; the platform allows 100 MB.
+_MAX_REQUEST_BYTES = 8_000_000
 _SOCKET_TIMEOUT_SECONDS = 60
 _SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
 
