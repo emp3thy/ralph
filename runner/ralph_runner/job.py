@@ -186,22 +186,21 @@ def _list_changes(report: dict[str, Any], clone: Path, env: dict[str, str]) -> N
 def _report_stray_head(
     report: dict[str, Any], clone: Path, env: dict[str, str], on_event: Callable[[str], None]
 ) -> None:
-    """Say so when Claude ended off the job branch: what it committed there is not pushed.
+    """Say so when HEAD holds commits that the job branch has neither here nor on the origin.
 
-    The job branch's tip is the local one or the origin's, since Claude can
-    push without moving the local branch. This only informs, like
+    They are not pushed and go with the clone. This only informs, like
     :func:`_list_changes`.
     """
     try:
         head = gitops.head_sha(clone, env=env)
-        if head in (report["head_sha"], report["remote_sha"]):
-            return
-        report["stray_head"] = head
         tips = [report[name] for name in ("start_sha", "head_sha", "remote_sha") if report[name]]
         count = gitops.count_commits_missing_from(clone, head, tips, env=env)
     except (GitError, OSError) as exc:
         log.warning("could not compare HEAD with the job branch: %s", exc)
         return
+    if count == 0:
+        return
+    report["stray_head"] = head
     on_event(
         f"runner: HEAD is at {head[:7]}, not at the tip of {report['branch']}; "
         f"{count} commit(s) there are not on the job branch and are not pushed"

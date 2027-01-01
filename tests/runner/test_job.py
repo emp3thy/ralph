@@ -173,12 +173,15 @@ def test_stray_commits_are_reported_when_the_job_branch_is_gone(run: Run) -> Non
     [
         "finish()",
         'commit("a.md"); finish()',
+        # On another branch, with nothing there that the job branch lacks.
+        'commit("a.md"); git("checkout", "-q", "main"); finish()',
+        'git("checkout", "-q", "main"); finish()',
         # Detached, but what it holds is the job branch on the origin.
         'git("checkout", "-q", "--detach"); commit("a.md"); '
         f'git("push", "-q", "origin", "HEAD:refs/heads/{BRANCH}"); finish()',
     ],
 )
-def test_head_at_the_job_branch_is_not_stray(run: Run, body: str) -> None:
+def test_head_with_nothing_to_lose_is_not_stray(run: Run, body: str) -> None:
     events: list[str] = []
     r = run(body, on_event=events.append)
     assert r["git"]["stray_head"] is None

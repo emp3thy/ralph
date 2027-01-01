@@ -452,8 +452,9 @@ the branch, but the updated PBI files never reach the queue.
 - **Uncommitted files.** Files Claude leaves uncommitted are listed in a
   warning in ralph's log and then lost with the container.
 - **Commits off the job branch.** The runner pushes the job branch only.
-  When Claude ends on a detached `HEAD` or another branch, a warning in
-  ralph's log gives the commit; commits that are only there are lost.
+  When Claude ends on a detached `HEAD` or another branch with commits
+  that the job branch does not have, they are lost; a warning in ralph's
+  log gives the last one.
 - **better-memory.** Sessions run without the better-memory server.
 - **Your machine's tools and Claude setup.** There is no `uv` and none of
   your local Claude settings or skills. The PR skill is built into the

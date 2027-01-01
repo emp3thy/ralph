@@ -187,8 +187,8 @@ def _log_session_facts(pbi: PBI, result: Mapping[str, Any]) -> None:
         log.warning("remote session for PBI %s left uncommitted files: %s", pbi.id, uncommitted)
     if stray_head := git.get("stray_head"):
         log.warning(
-            "remote session for PBI %s ended with HEAD at %s, not at the tip of the job branch; "
-            "the runner did not push commits that are only there",
+            "remote session for PBI %s left commits off the job branch, up to %s; "
+            "the runner did not push them",
             pbi.id,
             stray_head,
         )
