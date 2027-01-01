@@ -173,7 +173,7 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `bot_author_email` | string | `""` | `$RALPH_ADO_AUTHOR_EMAIL` (historical name; sweep is host-agnostic) | Commit/PR author email the executor uses. Sweep ignores comments authored by this address so the loop doesn't feed back into itself. |
 | `stale_days` | int (> 0) | `3` | `$RALPH_STALE_DAYS` | Staleness threshold for `pending-pr/`. PRs older than this move to `blocked/`. |
 | `bash_max_timeout_ms` | int (> 0) | `900_000` (15 min) | `$BASH_MAX_TIMEOUT_MS` | Per-bash-tool ceiling propagated to the spawned `claude` subprocess via `BASH_MAX_TIMEOUT_MS`. Claude Code's own default is 600_000 (10 min). Subprocess-scoped — not exported to ralph's parent env. |
-| `claude_session_timeout_seconds` | int (> 0) | `1200` (20 min) | `$RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS` | Per-iteration wall-clock deadline for `claude -p`. On expiry the child is killed and a synthetic `error` outcome surfaces to the loop. |
+| `claude_session_timeout_seconds` | int (> 0) | `1200` (20 min) | `$RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS` | Per-iteration wall-clock deadline for `claude -p`. On expiry the child is killed and a synthetic `error` outcome surfaces to the loop. At most `28800` (8 hours) in `agentcore` mode; `load_config` rejects more. |
 | `pr_check_poll_max_attempts` | int | `6` | `$RALPH_PR_CHECK_POLL_MAX_ATTEMPTS` | CI-green verifier budget. `max_attempts × interval_seconds` is the wall budget per iteration; timeout rolls over to `partial`. |
 | `pr_check_poll_interval_seconds` | float | `30.0` | `$RALPH_PR_CHECK_POLL_INTERVAL_SECONDS` | CI-green poll interval. |
 | `use_worktrees` | bool | `true` | `$RALPH_USE_WORKTREES` | Must be `true`. The legacy single-checkout branch-dance path is gone; `load_config` rejects `false` with a migration error. |
@@ -186,9 +186,9 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `agentcore_runtime_arn` | string | `""` | `$RALPH_AGENTCORE_RUNTIME_ARN` | ARN of the AgentCore runtime hosting the runner, e.g. `arn:aws:bedrock-agentcore:<region>:<account-id>:runtime/<runtime-id>`. Required in `agentcore` mode. |
 | `agentcore_qualifier` | string | `DEFAULT` | `$RALPH_AGENTCORE_QUALIFIER` | Runtime endpoint qualifier to invoke. |
 | `agentcore_git_token_secret` | string | `""` | `$RALPH_AGENTCORE_GIT_TOKEN_SECRET` | Name of the Secrets Manager secret holding the git token the runner uses. This is the secret's name, never the token. Required in `agentcore` mode. |
-| `agentcore_model` | string | `""` | `$RALPH_AGENTCORE_MODEL` | Model id for the remote session. Required in `agentcore` mode. |
+| `agentcore_model` | string | `""` | `$RALPH_AGENTCORE_MODEL` | Model id or inference-profile ARN for the remote session. Letters, digits and `. _ : / -` only. Required in `agentcore` mode. |
 | `agentcore_small_model` | string | `""` | `$RALPH_AGENTCORE_SMALL_MODEL` | Small/fast model id for the remote session. Optional. |
-| `agentcore_poll_interval_seconds` | float (> 0) | `5.0` | `$RALPH_AGENTCORE_POLL_INTERVAL_SECONDS` | How often ralph polls the runner for the session's result. |
+| `agentcore_poll_interval_seconds` | float (> 0, finite) | `5.0` | `$RALPH_AGENTCORE_POLL_INTERVAL_SECONDS` | How often ralph polls the runner for the session's result. |
 
 Precedence (lowest → highest): defaults < `~/.ralph/config.toml` <
 env < CLI flag.

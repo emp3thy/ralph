@@ -85,6 +85,8 @@ def test_constants_agree() -> None:
     assert work_package.CONTRACT_VERSION == contract.CONTRACT_VERSION
     assert work_package.ALLOWED_ENV_NAMES == contract.ALLOWED_ENV_NAMES
     assert contract.PERMISSION_MODES == config._VALID_CLAUDE_PERMISSION_MODES
+    assert contract._MAX_SESSION_TIMEOUT_SECONDS == config.MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS
+    assert contract._MODEL_RE.pattern == config._AGENTCORE_MODEL_RE.pattern
 
 
 def test_runner_result_applies_to_ralph_pbi_dir(tmp_path: Path) -> None:

@@ -156,7 +156,7 @@ def test_well_formed_runtime_arn_is_accepted(home: Path, aws_library: None) -> N
     assert load_config().agentcore_runtime_arn == RUNTIME_ARN
 
 
-@pytest.mark.parametrize("interval", ["0", "-1", "nan"])
+@pytest.mark.parametrize("interval", ["0", "-1", "nan", "inf"])
 def test_poll_interval_must_be_positive(
     interval: str, home: Path, aws_library: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,7 +166,45 @@ def test_poll_interval_must_be_positive(
         load_config()
 
 
+@pytest.mark.parametrize("name", ["agentcore_model", "agentcore_small_model"])
+@pytest.mark.parametrize("model", ["two words", "model\u00e9", "model;x"])
+def test_model_ids_must_be_ones_the_runner_accepts(
+    name: str, model: str, home: Path, aws_library: None
+) -> None:
+    _write_toml(home, {"claude_execution": "agentcore", **REQUIRED, name: model})
+    with pytest.raises(ConfigError, match=f"{name}="):
+        load_config()
+
+
+def test_inference_profile_arn_is_a_valid_model(home: Path, aws_library: None) -> None:
+    model = "arn:aws:bedrock:eu-west-2:123456789012:inference-profile/eu.example.model-v1:0"
+    values = {"agentcore_model": model, "agentcore_small_model": model}
+    _write_toml(home, {"claude_execution": "agentcore", **REQUIRED, **values})
+    assert load_config().agentcore_model == model
+
+
+def test_session_timeout_has_the_runners_upper_bound(
+    home: Path, aws_library: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_toml(home, {"claude_execution": "agentcore", **REQUIRED})
+    monkeypatch.setenv("RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS", "28800")
+    assert load_config().claude_session_timeout_seconds == 28800
+
+    monkeypatch.setenv("RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS", "28801")
+    with pytest.raises(ConfigError, match="claude_session_timeout_seconds.*28800"):
+        load_config()
+
+
 def test_local_mode_ignores_agentcore_fields(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "_aws_library_available", lambda: False)
     _write_toml(home, {"claude_execution": "local", "agentcore_runtime_arn": "not-an-arn"})
     assert load_config().claude_execution == "local"
+
+
+def test_local_mode_has_none_of_the_runners_limits(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_toml(home, {"agentcore_model": "two words", "agentcore_small_model": "two words"})
+    monkeypatch.setenv("RALPH_CLAUDE_SESSION_TIMEOUT_SECONDS", "28801")
+    monkeypatch.setenv("RALPH_AGENTCORE_POLL_INTERVAL_SECONDS", "inf")
+    assert load_config().claude_session_timeout_seconds == 28801

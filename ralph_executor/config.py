@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import math
 import os
 import re
 import socket
@@ -140,6 +141,10 @@ DEFAULT_AGENTCORE_POLL_INTERVAL_SECONDS = 5.0
 _AGENTCORE_RUNTIME_ARN_RE: Final[re.Pattern[str]] = re.compile(
     r"^arn:aws[a-z-]*:bedrock-agentcore:[a-z0-9-]+:\d{12}:runtime/[A-Za-z0-9_-]+$"
 )
+# The runner rejects a job outside these limits, which would use up a PBI's
+# attempts. ``tests/contract`` holds them equal to the runner's own.
+MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS = 28800
+_AGENTCORE_MODEL_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:/-]+")
 
 # Per-instance identity. Multi-ralph (Scope 1) lets several ralph
 # executors share a queue repo by namespacing the workspace queue clone
@@ -1125,7 +1130,9 @@ class _RemoteSettings(NamedTuple):
     agentcore_poll_interval_seconds: float
 
 
-def _resolve_remote(toml_overrides: Mapping[str, Any], source_label: str) -> _RemoteSettings:
+def _resolve_remote(
+    toml_overrides: Mapping[str, Any], source_label: str, *, session_timeout_seconds: int
+) -> _RemoteSettings:
     def text(name: str, default: str = "") -> str:
         return _resolve_str(
             name=name,
@@ -1167,11 +1174,23 @@ def _resolve_remote(toml_overrides: Mapping[str, Any], source_label: str) -> _Re
             f"{source_label}: agentcore_runtime_arn={settings.agentcore_runtime_arn!r} "
             "is not an AgentCore runtime ARN"
         )
-    # ``not > 0`` rather than ``<= 0`` so that NaN is rejected too.
-    if not settings.agentcore_poll_interval_seconds > 0:
+    for name in ("agentcore_model", "agentcore_small_model"):
+        model = getattr(settings, name)
+        if model and not _AGENTCORE_MODEL_RE.fullmatch(model):
+            raise ConfigError(
+                f"{source_label}: {name}={model!r} may hold only letters, digits and . _ : / -"
+            )
+    interval = settings.agentcore_poll_interval_seconds
+    if not (math.isfinite(interval) and interval > 0):
         raise ConfigError(
-            f"{source_label}: agentcore_poll_interval_seconds must be positive "
-            f"(got {settings.agentcore_poll_interval_seconds})"
+            f"{source_label}: agentcore_poll_interval_seconds must be positive and finite "
+            f"(got {interval})"
+        )
+    if session_timeout_seconds > MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS:
+        raise ConfigError(
+            f"{source_label}: claude_session_timeout_seconds must be at most "
+            f"{MAX_AGENTCORE_SESSION_TIMEOUT_SECONDS} when claude_execution is 'agentcore' "
+            f"(got {session_timeout_seconds})"
         )
     if not _aws_library_available():
         raise ConfigError(
@@ -1240,7 +1259,9 @@ def load_config() -> ExecutorConfig:
         autobug_severity_python_crash,
         autobug_severity_subprocess_crash,
     ) = _resolve_autobug(toml_overrides, source_label)
-    remote = _resolve_remote(toml_overrides, source_label)
+    remote = _resolve_remote(
+        toml_overrides, source_label, session_timeout_seconds=claude_session_timeout_seconds
+    )
 
     return ExecutorConfig(
         queue_repo=queue_repo,
