@@ -193,6 +193,10 @@ logged at WARNING and ignored — forward-compat is cheap.
 Precedence (lowest → highest): defaults < `~/.ralph/config.toml` <
 env < CLI flag.
 
+To set up `claude_execution = "agentcore"` (building and deploying the
+runner, IAM roles, the token secret), follow
+[`agentcore-runner.md`](agentcore-runner.md).
+
 One value is intentionally not readable from TOML:
 
 - `anthropic_api_key` — secret; env-only by policy (`ANTHROPIC_API_KEY`,
@@ -217,6 +221,14 @@ runs the iteration loop.
 
 `$RALPH_RUN_ONCE` (truthy: `1`, `true`, `yes`, `on`) is equivalent to
 `--once` when `--iterations` is not supplied.
+
+### Exit code 3: remote runner unreachable
+
+Only with `claude_execution = "agentcore"`. Ralph exits 3 when the remote
+runner could not be reached in five consecutive rounds, or in the last
+round of a `--once` / `--iterations N` run. No session ran, so the PBI's
+attempts are not used up. The last AWS error is in the log. See
+[`agentcore-runner.md`](agentcore-runner.md#10-when-it-goes-wrong).
 
 ### Subcommands
 
