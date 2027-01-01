@@ -8,6 +8,10 @@ dependencies = [
     "requests>=2.34.2",
 ]
 
+[project.optional-dependencies]
+# Needed only for claude_execution = "agentcore".
+agentcore = ["boto3[crt]>=1.45"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
@@ -40,6 +44,10 @@ files = ["ralph_executor", "scripts", "skills", "tests"]
 exclude = [
     "skills/[^/]+/scripts/__init__\\.py$",
 ]
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*"]
+ignore_missing_imports = true
 
 [tool.uv]
 package = true

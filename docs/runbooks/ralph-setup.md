@@ -182,6 +182,13 @@ logged at WARNING and ignored — forward-compat is cheap.
 | `same_file_window_hours` | float (> 0) | `24.0` | `$RALPH_SAME_FILE_WINDOW_HOURS` | Rolling window for the same-file thrashing rule. |
 | `watch_mode` | bool | `false` | `$RALPH_WATCH_MODE` | `false` → `run_loop` exits cleanly after `idle_exit_threshold` consecutive idle iterations (intended for pods / containers). `true` → legacy daemon mode (run forever, sleep on idle). |
 | `idle_exit_threshold` | int (> 0) | `2` | `$RALPH_IDLE_EXIT_THRESHOLD` | Consecutive idle iterations before drain-on-idle exit. Raise to tolerate more transient false-idles. |
+| `claude_execution` | string | `local` | `$RALPH_CLAUDE_EXECUTION` | Where each Claude session runs: `local` (a `claude -p` subprocess) or `agentcore` (a runner on AWS Bedrock AgentCore Runtime). `agentcore` needs the optional `ralph[agentcore]` extra plus `agentcore_runtime_arn`, `agentcore_git_token_secret` and `agentcore_model`; `load_config` rejects the config if any is missing. |
+| `agentcore_runtime_arn` | string | `""` | `$RALPH_AGENTCORE_RUNTIME_ARN` | ARN of the AgentCore runtime hosting the runner, e.g. `arn:aws:bedrock-agentcore:<region>:<account-id>:runtime/<runtime-id>`. Required in `agentcore` mode. |
+| `agentcore_qualifier` | string | `DEFAULT` | `$RALPH_AGENTCORE_QUALIFIER` | Runtime endpoint qualifier to invoke. |
+| `agentcore_git_token_secret` | string | `""` | `$RALPH_AGENTCORE_GIT_TOKEN_SECRET` | Name of the Secrets Manager secret holding the git token the runner uses. This is the secret's name, never the token. Required in `agentcore` mode. |
+| `agentcore_model` | string | `""` | `$RALPH_AGENTCORE_MODEL` | Model id for the remote session. Required in `agentcore` mode. |
+| `agentcore_small_model` | string | `""` | `$RALPH_AGENTCORE_SMALL_MODEL` | Small/fast model id for the remote session. Optional. |
+| `agentcore_poll_interval_seconds` | float (> 0) | `5.0` | `$RALPH_AGENTCORE_POLL_INTERVAL_SECONDS` | How often ralph polls the runner for the session's result. |
 
 Precedence (lowest → highest): defaults < `~/.ralph/config.toml` <
 env < CLI flag.
