@@ -124,7 +124,13 @@ def _check_returned_path(relative: str) -> None:
 
     ``:`` covers drive letters and NTFS streams; a trailing dot or space is
     dropped by Windows, which would let ``CLAIM.json.`` open ``CLAIM.json``.
+    A Linux file name that is not UTF-8 arrives with lone surrogates, which
+    the filesystem calls below would refuse with a ``UnicodeEncodeError``.
     """
+    try:
+        relative.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise WorkPackageError(f"PBI file path {relative!r} is not valid UTF-8") from exc
     if any(char in relative for char in "\\:\0") or any(
         part in ("", ".", "..") or part.endswith((".", " ")) for part in relative.split("/")
     ):

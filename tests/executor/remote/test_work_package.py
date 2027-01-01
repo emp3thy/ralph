@@ -287,6 +287,7 @@ def test_apply_never_touches_protected(pbi_dir: Path, name: str) -> None:
         "CLAIM.json.",
         "CLAIM.json ",
         "CLAIM.json::$DATA",
+        "bad-\udcff.md",  # how Linux shows a file name that is not UTF-8
         "x\0.md",
     ],
 )
