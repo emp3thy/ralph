@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -73,8 +74,12 @@ def _execute(
     try:
         standing_path.write_bytes(job.standing_prompt.encode("utf-8"))
         _run_session(job, result, job_dir, pbi_dir, standing_path, token, claude_command, on_event)
-    finally:
-        result["pbi_files"] = _read_pbi_files(pbi_dir)
+    except Exception:
+        # The failure in flight matters more than one while reading the files.
+        with contextlib.suppress(Exception):
+            result["pbi_files"] = _read_pbi_files(pbi_dir)
+        raise
+    result["pbi_files"] = _read_pbi_files(pbi_dir)
 
 
 def _run_session(
@@ -134,26 +139,44 @@ def _run_session(
     try:
         _push_what_is_left(job.branch, report, clone, env)
     except GitError as exc:
+        _list_changes(report, clone, env)
         raise _StageFailed("push", str(exc)) from exc
+    _list_changes(report, clone, env)
 
 
 def _push_what_is_left(
     branch: str, report: dict[str, Any], clone: Path, env: dict[str, str]
 ) -> None:
-    """Make sure the job branch's commits are on the origin, and report on them."""
-    start = report["start_sha"]
+    """Make sure the job branch's commits are on the origin."""
     head = report["head_sha"] = gitops.branch_sha(clone, branch, env=env)
-    report["commits"] = gitops.commits_since(clone, start, head, env=env)
-    report["uncommitted"] = gitops.uncommitted_files(clone, env=env)
     remote = report["remote_sha"] = gitops.remote_sha(clone, branch, env=env)
-    if head == start and remote is None:
+    if remote is None and head == report["start_sha"]:
         report["pushed_by"] = "nothing to push"
-    elif remote == head:
+    elif remote is not None and gitops.origin_contains(clone, branch, remote, head, env=env):
         report["pushed_by"] = "claude"
     else:
         gitops.push_branch(clone, branch, env=env)
         report["pushed_by"] = "runner"
         report["remote_sha"] = head
+
+
+def _list_changes(report: dict[str, Any], clone: Path, env: dict[str, str]) -> None:
+    """Add the commit and uncommitted-file lists; one that git cannot give is None.
+
+    They only inform, so a failure here is logged and changes nothing else.
+    """
+    # The origin can be ahead of the local branch when Claude did the pushing.
+    end = report["remote_sha"] if report["pushed_by"] == "claude" else report["head_sha"]
+    report["commits"] = report["uncommitted"] = None
+    try:
+        if end is not None:
+            report["commits"] = gitops.commits_since(clone, report["start_sha"], end, env=env)
+    except (GitError, OSError) as exc:
+        log.warning("could not list the commits: %s", exc)
+    try:
+        report["uncommitted"] = gitops.uncommitted_files(clone, env=env)
+    except (GitError, OSError) as exc:
+        log.warning("could not list the uncommitted files: %s", exc)
 
 
 def _write_pbi_files(pbi_dir: Path, files: dict[str, str]) -> None:

@@ -128,6 +128,44 @@ def branch_sha(clone: Path, branch: str, *, env: Mapping[str, str]) -> str:
     return _git("rev-parse", "--verify", f"refs/heads/{branch}", cwd=clone, env=env).strip()
 
 
+def origin_contains(
+    clone: Path, branch: str, tip: str, sha: str, *, env: Mapping[str, str]
+) -> bool:
+    """Return whether ``tip``, the origin's commit for ``branch``, includes ``sha``.
+
+    False also when git cannot tell; the push that follows then decides.
+    """
+    if tip == sha:
+        return True
+    if _is_ancestor(clone, tip, sha, env=env):
+        # The ordinary case, new local commits: no reason to fetch anything.
+        return False
+    # The clone is shallow: a plain fetch is normally enough, but two shallow
+    # tips look unrelated until the history between them is there.
+    for depth in ((), ("--unshallow",)):
+        try:
+            _git(
+                *("fetch", "--no-tags", *depth, "origin", f"refs/heads/{branch}"),
+                cwd=clone,
+                env=env,
+                timeout=_TRANSFER_TIMEOUT_SECONDS,
+            )
+        except GitError:
+            return False
+        if _is_ancestor(clone, sha, tip, env=env):
+            return True
+    return False
+
+
+def _is_ancestor(clone: Path, older: str, newer: str, *, env: Mapping[str, str]) -> bool:
+    """Return whether the local history shows it; False when a commit is missing."""
+    try:
+        _git("merge-base", "--is-ancestor", older, newer, cwd=clone, env=env)
+    except GitError:
+        return False
+    return True
+
+
 def push_branch(clone: Path, branch: str, *, env: Mapping[str, str]) -> None:
     _git(
         *("push", "-u", "origin", _same_ref(branch)),

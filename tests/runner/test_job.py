@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from ralph_runner import gitops
 from ralph_runner import job as job_module
 from ralph_runner.contract import Job
 from ralph_runner.gitops import git_env
@@ -51,6 +52,13 @@ def run(make_job: MakeJob, fake_claude: FakeClaude, work_root: Path) -> Run:
         return result
 
     return _run
+
+
+def _reject_pushes(origin: Origin) -> None:
+    hook = origin.path / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\necho no thanks >&2\nexit 1\n")
+    hook.chmod(0o755)
 
 
 def test_new_branch_runner_pushes(origin: Origin, run: Run) -> None:
@@ -295,10 +303,7 @@ def test_branch_spelled_as_a_full_ref_does_not_reach_the_base_branch(
 
 
 def test_push_failure_is_a_runner_error(origin: Origin, run: Run) -> None:
-    hook = origin.path / "hooks" / "pre-receive"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_bytes(b"#!/bin/sh\necho no thanks >&2\nexit 1\n")
-    hook.chmod(0o755)
+    _reject_pushes(origin)
     r = run('commit("a.md"); (pbi / "STUCK.md").write_bytes(b"s"); finish()')
     assert r["runner_error"]["stage"] == "push"
     assert "no thanks" in r["runner_error"]["message"]
@@ -436,3 +441,127 @@ def test_git_gets_the_token_from_the_askpass_script(tmp_path: Path) -> None:
     assert "username=x-access-token" in done.stdout.splitlines()
     assert f"password={TOKEN}" in done.stdout.splitlines()
     assert TOKEN not in (tmp_path / "askpass.sh").read_text(encoding="utf-8")
+
+
+def test_failing_status_does_not_stop_the_push(origin: Origin, run: Run) -> None:
+    r = run('commit("a.md"); open(".git/index", "wb").write(b"damaged"); finish()')
+    assert origin.sha(BRANCH) == r["git"]["head_sha"] != r["git"]["start_sha"]
+    assert r["runner_error"] is None
+    assert r["git"]["pushed_by"] == "runner"
+    assert len(r["git"]["commits"]) == 1
+    # None, not []: the runner does not know whether anything was left uncommitted.
+    assert r["git"]["uncommitted"] is None
+
+
+def test_failing_status_does_not_mask_a_push_failure(origin: Origin, run: Run) -> None:
+    _reject_pushes(origin)
+    r = run('commit("a.md"); open(".git/index", "wb").write(b"damaged"); finish()')
+    assert r["runner_error"]["stage"] == "push"
+    assert "no thanks" in r["runner_error"]["message"]
+
+
+def test_claude_pushes_from_another_local_branch(origin: Origin, run: Run) -> None:
+    r = run(
+        'git("checkout", "-q", "-b", "mywork"); commit("a.md"); commit("b.md"); '
+        f'git("push", "-q", "origin", "mywork:{BRANCH}"); finish()'
+    )
+    assert r["runner_error"] is None
+    assert r["git"]["pushed_by"] == "claude"
+    assert r["git"]["head_sha"] == r["git"]["start_sha"]
+    assert r["git"]["remote_sha"] == origin.sha(BRANCH) != r["git"]["head_sha"]
+    assert [line.split(" ", 1)[1] for line in r["git"]["commits"]] == [
+        "change b.md",
+        "change a.md",
+    ]
+
+
+def test_local_branch_behind_the_origin_after_claude_pushed(origin: Origin, run: Run) -> None:
+    r = run(
+        f'commit("a.md"); commit("b.md"); git("push", "-q", "origin", "{BRANCH}"); '
+        'git("reset", "-q", "--hard", "HEAD~1"); finish()'
+    )
+    assert r["runner_error"] is None
+    assert r["git"]["pushed_by"] == "claude"
+    assert {"a.md", "b.md"} <= set(origin.files(BRANCH))
+
+
+def test_commit_added_on_the_origin_side_is_not_a_failure(
+    origin: Origin, run: Run, tmp_path: Path
+) -> None:
+    """The clone does not have the origin's commit yet and must fetch it."""
+    other = str(tmp_path / "other")
+    r = run(
+        f"""
+        commit("a.md")
+        git("push", "-q", "origin", "{BRANCH}")
+        git("clone", "-q", "--branch", "{BRANCH}", "{origin.url}", {other!r})
+        os.chdir({other!r})
+        commit("b.md")
+        git("push", "-q", "origin", "{BRANCH}")
+        finish()
+        """
+    )
+    assert r["claude"]["exit_code"] == 0, r["claude"]["stderr_tail"]
+    assert r["runner_error"] is None
+    assert r["git"]["pushed_by"] == "claude"
+    assert r["git"]["remote_sha"] == origin.sha(BRANCH) != r["git"]["head_sha"]
+
+
+def test_resumed_branch_moved_back_to_the_base(origin: Origin, run: Run) -> None:
+    """Both tips are shallow, so their relation shows only with more history."""
+    origin.add_branch(BRANCH, "step1.md")
+    before = origin.sha(BRANCH)
+    r = run(f'git("checkout", "-q", "-B", "{BRANCH}", "origin/main"); finish()')
+    assert r["claude"]["exit_code"] == 0, r["claude"]["stderr_tail"]
+    assert r["runner_error"] is None
+    assert r["git"]["pushed_by"] == "claude"
+    assert origin.sha(BRANCH) == before
+
+
+def test_diverged_origin_branch_is_a_push_failure(origin: Origin, run: Run) -> None:
+    r = run(
+        f'commit("a.md"); git("push", "-q", "origin", "{BRANCH}"); '
+        'git("commit", "-q", "--amend", "-m", "rewritten"); finish()'
+    )
+    assert r["runner_error"]["stage"] == "push"
+    assert "rejected" in r["runner_error"]["message"]
+    assert r["git"]["pushed_by"] is None
+    assert origin.sha(BRANCH) == r["git"]["remote_sha"] != r["git"]["head_sha"]
+
+
+def test_keyboard_interrupt_propagates_without_a_pbi_directory(run: Run, work_root: Path) -> None:
+    def interrupted(_line: str) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(
+            'import shutil; shutil.rmtree(pbi); text("gone"); time.sleep(30)',
+            on_event=interrupted,
+        )
+    assert list(work_root.iterdir()) == []
+
+
+def test_stage_error_is_kept_without_a_pbi_directory(origin: Origin, run: Run) -> None:
+    _reject_pushes(origin)
+    r = run('import shutil; commit("a.md"); shutil.rmtree(pbi); finish()')
+    assert r["runner_error"]["stage"] == "push"
+    assert "no thanks" in r["runner_error"]["message"]
+    assert r["pbi_files"] is None
+
+
+def test_ordinary_push_to_a_resumed_branch_does_not_fetch_the_history(
+    origin: Origin, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin.add_branch(BRANCH, "step1.md")
+    commands: list[tuple[str, ...]] = []
+    real_git = gitops._git
+
+    def recording_git(*args: str, **kwargs: Any) -> str:
+        commands.append(args)
+        return real_git(*args, **kwargs)
+
+    monkeypatch.setattr(gitops, "_git", recording_git)
+    r = run('commit("step2.md"); finish()')
+    assert r["git"]["pushed_by"] == "runner"
+    # One fetch, to resume the branch.
+    assert [args[:3] for args in commands if args[0] == "fetch"] == [("fetch", "--depth", "1")]
