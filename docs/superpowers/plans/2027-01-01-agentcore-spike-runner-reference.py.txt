@@ -1,0 +1,320 @@
+"""ralph AgentCore runner v4: receives a work package, runs Claude Code on it, cleans up, reports back."""
+import hashlib, json, os, platform, shutil, signal, subprocess, sys, threading, time, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BOOT_ID = uuid.uuid4().hex[:12]
+BOOT_T = time.time()
+JOBS = {}
+EVENTS = {}
+TOKENS = {}
+PINGS = {"count": 0, "busy": 0, "last": None}
+LOCK = threading.Lock()
+ASKPASS = "/tmp/ralph-askpass.sh"
+IDENT = {"GIT_AUTHOR_NAME": "ralph-spike", "GIT_AUTHOR_EMAIL": "ralph-spike@users.noreply.github.com",
+         "GIT_COMMITTER_NAME": "ralph-spike", "GIT_COMMITTER_EMAIL": "ralph-spike@users.noreply.github.com"}
+
+
+def log(msg):
+    print(f"[runner {BOOT_ID}] {msg}", flush=True)
+
+
+def run(cmd, timeout=60, cwd=None, env=None):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+        return {"rc": p.returncode, "out": p.stdout[-6000:], "err": p.stderr[-2000:]}
+    except Exception as exc:  # noqa: BLE001
+        return {"rc": -1, "out": "", "err": repr(exc)[:500]}
+
+
+def busy():
+    with LOCK:
+        return any(j["state"] == "running" for j in JOBS.values())
+
+
+def get_token(secret_id):
+    import boto3
+    region = os.environ.get("AWS_REGION", "eu-west-2")
+    raw = boto3.client("secretsmanager", region_name=region).get_secret_value(SecretId=secret_id)["SecretString"].strip()
+    if raw.startswith("{"):
+        raw = str(next(iter(json.loads(raw).values()))).strip()
+    return raw
+
+
+def git_env(token):
+    if not os.path.exists(ASKPASS):
+        with open(ASKPASS, "w") as f:
+            f.write('#!/bin/sh\ncase "$1" in\n  Username*) echo x-access-token ;;\n  *) echo "$RALPH_GIT_TOKEN" ;;\nesac\n')
+        os.chmod(ASKPASS, 0o700)
+    env = os.environ.copy()
+    env.update(IDENT)
+    env.update(GIT_ASKPASS=ASKPASS, RALPH_GIT_TOKEN=token, GH_TOKEN=token, GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def info():
+    def first(cmd):
+        r = run(cmd, 30)
+        return (r["out"] or r["err"]).strip().splitlines()[:1]
+    return {"version": "v4", "boot_id": BOOT_ID, "uptime_s": round(time.time() - BOOT_T, 1), "arch": platform.machine(),
+            "user": run(["id", "-un"], 10)["out"].strip(), "claude": first(["claude", "--version"]),
+            "gh": first(["gh", "--version"]), "git": first(["git", "--version"]),
+            "df": run(["df", "-h", "/"], 10)["out"], "pings": dict(PINGS)}
+
+
+def summarise(obj):
+    t = obj.get("type")
+    if t == "assistant":
+        parts = []
+        for c in (obj.get("message") or {}).get("content", []):
+            if c.get("type") == "tool_use":
+                inp = c.get("input") or {}
+                hint = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("skill") or ""
+                parts.append(f"tool:{c.get('name')} {str(hint)[:110]}")
+            elif c.get("type") == "text" and (c.get("text") or "").strip():
+                parts.append("text:" + c["text"].strip()[:140])
+        return " | ".join(parts) or None
+    if t == "system":
+        return f"system:{obj.get('subtype')} {obj.get('status') or ''}".strip()
+    if t == "result":
+        return f"result:{obj.get('subtype')} turns={obj.get('num_turns')} cost={obj.get('total_cost_usd')}"
+    return None
+
+
+def pbi_job(spec, job_id):
+    """The work package: clone target, branch, write PBI + standing prompt, run Claude, clean up, report."""
+    token = get_token(spec["secret_id"])
+    TOKENS[job_id] = token
+    env = git_env(token)
+    repo, pbi = spec["target_repo"], spec["pbi_id"]
+    branch = spec.get("branch") or f"ralph/{pbi}"
+    base = spec.get("base_branch", "main")
+    work = f"/tmp/job-{job_id}"
+    clone = os.path.join(work, "repo")
+    pbi_dir = os.path.join(work, "pbi", pbi)
+    os.makedirs(pbi_dir)
+    res = {"steps": []}
+    events = EVENTS.setdefault(job_id, [])
+    t0 = time.time()
+
+    def step(name, cmd, cwd=None, timeout=300):
+        t = time.time()
+        r = run(cmd, timeout, cwd=cwd, env=env)
+        res["steps"].append({"step": name, "rc": r["rc"], "s": round(time.time() - t, 1), "out": (r["out"] + r["err"])[-300:]})
+        return r["rc"] == 0
+
+    def git_out(args):
+        return run(["git"] + args, 60, cwd=clone, env=env)["out"].strip()
+
+    try:
+        # 1. source: clone and put the PBI branch in place (resume it if it already exists remotely)
+        if not step("clone", ["git", "clone", "--depth", "1", "--branch", base, f"https://github.com/{repo}.git", clone]):
+            raise RuntimeError("clone failed")
+        resumed = bool(git_out(["ls-remote", "--heads", "origin", branch]))
+        if resumed:
+            step("fetch_branch", ["git", "fetch", "--depth", "1", "origin", f"{branch}:{branch}"], clone)
+            step("checkout", ["git", "checkout", branch], clone)
+        else:
+            step("checkout", ["git", "checkout", "-b", branch], clone)
+        start_sha = git_out(["rev-parse", "HEAD"])
+
+        # 2. the work package contents
+        for name, content in spec["pbi_files"].items():
+            if os.path.basename(name) != name:
+                raise ValueError(f"bad pbi file name {name!r}")
+            with open(os.path.join(pbi_dir, name), "w", encoding="utf-8") as f:
+                f.write(content)
+        standing = os.path.join(work, f"standing-prompt-{pbi}.md")
+        with open(standing, "w", encoding="utf-8") as f:
+            f.write(spec["standing_prompt"])
+        res["standing_sha256"] = hashlib.sha256(spec["standing_prompt"].encode("utf-8")).hexdigest()
+
+        # 3. Claude Code, started the way ralph's spawn_claude_p starts it
+        cenv = dict(env)
+        cenv.update({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": spec["model"],
+                     "ANTHROPIC_DEFAULT_HAIKU_MODEL": spec.get("small_model", spec["model"]),
+                     "RALPH_PBI_DIR": pbi_dir, "BASH_MAX_TIMEOUT_MS": "900000", "GH_OWNER": spec.get("gh_owner", "")})
+        cenv.setdefault("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "eu-west-2"))
+        argv = ["claude", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
+                "-p", f"Read {standing} for your standing instructions, then work the PBI in {pbi_dir}."]
+        p = subprocess.Popen(argv, cwd=clone, env=cenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, start_new_session=True)
+        killed = {"why": None}
+
+        def kill(why):
+            if killed["why"] is None:
+                killed["why"] = why
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        timer = threading.Timer(float(spec.get("session_timeout", 900)), kill, ["timeout"])
+        timer.start()
+        final, tools, compactions, t_claude = {}, 0, 0, time.time()
+        for line in p.stdout:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                events.append("raw:" + line.strip()[:200])
+                continue
+            s = summarise(obj)
+            if s:
+                events.append(f"{round(time.time() - t_claude)}s {s}".replace(token, "***"))
+                tools += s.count("tool:")
+            if obj.get("type") == "system" and (obj.get("status") == "compacting" or obj.get("subtype") == "compact_boundary"):
+                compactions += 1
+                if spec.get("stop_on_compact"):
+                    kill("compaction")
+            if obj.get("type") == "result":
+                final = obj
+        rc = p.wait()
+        timer.cancel()
+        u = final.get("usage") or {}
+        res["claude"] = {"rc": rc, "killed": killed["why"], "wall_s": round(time.time() - t_claude, 1),
+                         "num_turns": final.get("num_turns"), "total_cost_usd": final.get("total_cost_usd"),
+                         "is_error": final.get("is_error"), "result": str(final.get("result") or "")[:700],
+                         "tool_calls": tools, "compactions": compactions,
+                         "usage": {k: u.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")}}
+
+        # 4. clean up after Claude: make sure committed work is on the remote, collect results
+        head = git_out(["rev-parse", "HEAD"])
+        remote_sha = git_out(["ls-remote", "--heads", "origin", branch]).split("\t")[0]
+        if head == start_sha and not remote_sha:
+            pushed_by = "nothing to push"
+        elif remote_sha == head:
+            pushed_by = "claude" if head != start_sha else "already on remote"
+        else:
+            pushed_by = "runner" if step("cleanup_push", ["git", "push", "-u", "origin", branch], clone) else "push failed"
+            remote_sha = git_out(["ls-remote", "--heads", "origin", branch]).split("\t")[0]
+        res["git"] = {"branch": branch, "resumed": resumed, "start_sha": start_sha[:10], "head": head[:10],
+                      "remote_sha": remote_sha[:10], "pushed_by": pushed_by,
+                      "commits": git_out(["log", "--oneline", f"{start_sha}..HEAD"]).splitlines()[:20],
+                      "uncommitted": git_out(["status", "--porcelain"]).splitlines()[:20]}
+        pr = run(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "url,number,title"], 60, cwd=clone, env=env)
+        try:
+            res["pr"] = json.loads(pr["out"] or "[]")
+        except ValueError:
+            res["pr"] = []
+        res["pr_query_error"] = pr["err"][:300] if pr["rc"] != 0 else None
+        files = {}
+        for name in sorted(os.listdir(pbi_dir)):
+            with open(os.path.join(pbi_dir, name), errors="replace") as f:
+                files[name] = f.read()[:20000]
+        res["pbi_files"] = files
+        if res["pr"]:
+            outcome = "pr_created"
+        elif "STUCK.md" in files:
+            outcome = "stuck"
+        elif killed["why"]:
+            outcome = "error:" + killed["why"]
+        elif rc != 0 or final.get("is_error"):
+            outcome = "error"
+        else:
+            outcome = "partial"
+        res["outcome"] = outcome
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    res["wall_s"] = round(time.time() - t0, 1)
+    res["events_total"] = len(events)
+    res["events_tail"] = events[-45:]
+    return json.loads(json.dumps(res).replace(token, "***"))
+
+
+def job_worker(job_id, spec):
+    try:
+        if spec.get("kind") == "sleep":
+            time.sleep(float(spec.get("seconds", 60)))
+            result = {"slept": spec.get("seconds", 60)}
+        elif spec.get("kind") == "pbi":
+            result = pbi_job(spec, job_id)
+        else:
+            raise ValueError(f"unknown job kind {spec.get('kind')!r}")
+        state = "done"
+    except Exception as exc:  # noqa: BLE001
+        result, state = {"error": repr(exc)[:800]}, "failed"
+    with LOCK:
+        JOBS[job_id].update(state=state, result=result, ended=time.time())
+    log(f"job {job_id} {state}")
+
+
+def handle(payload):
+    action = payload.get("action", "info")
+    if action == "info":
+        return info()
+    if action == "start":
+        job_id = uuid.uuid4().hex[:8]
+        keep = {k: v for k, v in payload.items() if k not in ("standing_prompt", "pbi_files")}
+        with LOCK:
+            JOBS[job_id] = {"state": "running", "started": time.time(), "spec": keep}
+        threading.Thread(target=job_worker, args=(job_id, payload), daemon=True).start()
+        log(f"job {job_id} started kind={payload.get('kind')}")
+        return {"job_id": job_id}
+    if action == "progress":
+        with LOCK:
+            j = JOBS.get(payload.get("job_id")) or {}
+            state, started = j.get("state"), j.get("started")
+        ev = EVENTS.get(payload.get("job_id"), [])
+        return {"state": state, "age_s": round(time.time() - started, 1) if started else None,
+                "events_total": len(ev), "events": ev[-int(payload.get("tail", 12)):]}
+    if action == "status":
+        with LOCK:
+            jobs = json.loads(json.dumps(JOBS))
+        now = time.time()
+        for j in jobs.values():
+            j["age_s"] = round(now - j["started"], 1)
+        return {"boot_id": BOOT_ID, "uptime_s": round(now - BOOT_T, 1), "busy": busy(), "jobs": jobs, "pings": dict(PINGS)}
+    return {"error": f"unknown action {action!r}"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/ping":
+            b = busy()
+            PINGS["count"] += 1
+            PINGS["busy"] += 1 if b else 0
+            PINGS["last"] = time.time()
+            self._send(200, {"status": "HealthyBusy" if b else "Healthy"})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/invocations":
+            self._send(404, {"error": "not found"})
+            return
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 2_000_000:
+            self._send(413, {"error": "payload too large"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("payload must be a JSON object")
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)})
+            return
+        log(f"invocation action={payload.get('action')} session={self.headers.get('X-Amzn-Bedrock-AgentCore-Runtime-Session-Id')}")
+        try:
+            self._send(200, handle(payload))
+        except Exception as exc:  # noqa: BLE001
+            self._send(500, {"error": repr(exc)[:500]})
+
+    def log_message(self, *args):
+        pass
+
+
+def on_term(signum, frame):
+    log("SIGTERM received; exiting")
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, on_term)
+log(f"starting v4 on 0.0.0.0:8080 arch={platform.machine()}")
+ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
