@@ -263,8 +263,10 @@ def run_remote_session(
             exit_code=verdict.exit_code,
             duration_seconds=monotonic() - started,
             claude_failed=verdict.claude_failed,
-            command=["agentcore", cfg.agentcore_runtime_arn, pbi.id],
-            env=dict(os.environ),
+            # No ARN: autobug can publish what is here, and it names the account.
+            command=["agentcore", pbi.id],
+            # The job's values win, as they do in a local session's environment.
+            env={**os.environ, **job_env},
         )
 
     try:

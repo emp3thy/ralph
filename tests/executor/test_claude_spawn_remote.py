@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,10 +15,11 @@ from ralph_executor.config import ExecutorConfig
 from ralph_executor.outcome import PrCheckState, SessionResult
 from ralph_executor.prompt_composer import compose_prompt
 from ralph_executor.queue.filesystem import parse_pbi_directory
-from ralph_executor.remote.client import RemoteUnavailable
+from ralph_executor.remote import session as remote_session
+from ralph_executor.remote.client import PollResult, RemoteUnavailable
 from ralph_executor.types import PBI
 from ralph_executor.url_utils import TargetRepoInfo
-from tests.executor.conftest import write_claude_script, write_sample_pbi
+from tests.executor.conftest import _git, write_claude_script, write_sample_pbi
 
 PR_URL = "https://github.com/test/repo/pull/7"
 
@@ -207,3 +209,44 @@ def test_remote_job_env_ignores_the_host_environment(
     monkeypatch.setenv("RALPH_AUTOBUG_DEPTH", "1")
 
     assert "RALPH_AUTOBUG_DEPTH" not in claude_spawn._remote_job_env(remote_cfg, pbi)
+
+
+class CrashingRunner:
+    """Stands in for ``AgentCoreClient``: Claude exits 3 in every job."""
+
+    def __init__(self, **_: object) -> None:
+        pass
+
+    def start(self, job: Mapping[str, Any]) -> str:
+        return "job-1"
+
+    def poll(self, job_id: str, since: int) -> PollResult:
+        claude = {"exit_code": 3, "stderr_tail": "boom"}
+        result = {"claude": claude, "git": None, "pbi_files": None, "runner_error": None}
+        return PollResult("done", [], 0, result)
+
+    def stop(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("is_autobug", [True, False])
+def test_remote_crash_on_an_autobug_pbi_files_no_second_autobug(
+    remote_cfg: ExecutorConfig,
+    pbi: PBI,
+    fake_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    is_autobug: bool,
+) -> None:
+    monkeypatch.delenv("RALPH_AUTOBUG_DEPTH", raising=False)
+    monkeypatch.setattr(remote_session, "AgentCoreClient", CrashingRunner)
+    assert pbi.work_worktree is not None
+    _git(fake_repo, "push", "origin", "main")
+    _git(fake_repo, "worktree", "add", "-b", f"ralph/{pbi.id}", str(pbi.work_worktree))
+    if is_autobug:
+        _mark_as_autobug(pbi)
+
+    outcome = spawn_claude_p(replace(remote_cfg, bot_author_email="bot@example.com"), pbi)
+
+    assert (outcome.kind, outcome.exit_code) == ("error", 3)
+    filed = list((fake_repo / ".ralph" / "inbox").glob("autobug-*"))
+    assert len(filed) == (0 if is_autobug else 1)

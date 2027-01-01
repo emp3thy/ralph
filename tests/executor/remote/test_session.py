@@ -226,6 +226,7 @@ def test_success_writes_files_back_and_returns_zero(
     run: Runner, pbi_dir: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SOME_HOST_VARIABLE", "here")
+    monkeypatch.delenv("RALPH_AUTOBUG_DEPTH", raising=False)
     fake = FakeClient(
         [
             PollResult("running", ["1s text:hello"], 1, None),
@@ -241,7 +242,9 @@ def test_success_writes_files_back_and_returns_zero(
 
     assert (r.exit_code, r.claude_failed, r.stderr) == (0, False, "a note")
     assert r.stdout == "1s text:hello\n9s result"
-    assert r.command == ["agentcore", ARN, "WI-1"]
+    assert r.command == ["agentcore", "WI-1"]
+    # Autobug's recursion guard reads the depth from here.
+    assert r.env["RALPH_AUTOBUG_DEPTH"] == "1"
     assert r.env["SOME_HOST_VARIABLE"] == "here"
     assert r.duration_seconds == 10.0
     assert clock.sleeps == [10.0]

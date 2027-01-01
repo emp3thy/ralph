@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -149,3 +150,41 @@ def test_build_reproduce_md_subprocess_includes_exit_code(tmp_path: Path) -> Non
     )
     assert "Exit code: 137" in body
     assert "Killed" in body
+
+
+def _documents(ctx: Context) -> str:
+    """Both files an autobug commits to the queue repository."""
+    return build_bug_md(RuntimeError("boom"), ctx) + build_reproduce_md(
+        "autobug-abc-003",
+        trigger_kind="subprocess_crash",
+        exc=None,
+        stderr=None,
+        exit_code=1,
+        ctx=ctx,
+    )
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("RALPH_GIT_TOKEN", "hidden"),
+        ("RALPH_API_KEY", "hidden"),
+        ("RALPH_WEBHOOK_SECRET", "hidden"),
+        ("RALPH_TOPIC_ARN", "hidden"),
+        ("RALPH_AGENTCORE_MODEL", "hidden"),
+        ("RALPH_OTHER", "arn:aws-cn:s3:::hidden"),
+        ("RALPH_OTHER", "hidden-123456789012-hidden"),
+        ("GH_OWNER", "arn:aws:iam::hidden"),
+    ],
+)
+def test_env_snapshot_redacts_identifying_values(tmp_path: Path, name: str, value: str) -> None:
+    body = _documents(replace(_ctx(tmp_path), env={name: value}))
+    assert body.count(f"- {name}: <redacted>") == 2
+    assert "hidden" not in body
+
+
+def test_env_snapshot_shows_ordinary_values(tmp_path: Path) -> None:
+    env = {"RALPH_LOG_LEVEL": "DEBUG", "RALPH_BUILD": "12345678901", "GH_OWNER": "example"}
+    body = _documents(replace(_ctx(tmp_path), env=env))
+    for name, value in env.items():
+        assert body.count(f"- {name}: {value}") == 2

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import re
 import sys
 import traceback
 from collections.abc import Callable
@@ -16,6 +17,10 @@ from collections.abc import Callable
 from ralph_executor.autobug.types import Context
 
 log = logging.getLogger(__name__)
+
+_PRIVATE_NAME_PARTS = ("TOKEN", "KEY", "SECRET", "ARN")
+# An ARN, or an AWS account id wherever it appears.
+_PRIVATE_VALUE_RE = re.compile(r"arn:aws|[0-9]{12}")
 
 
 def _safe[T](fn: Callable[[], T], fallback: T) -> T:
@@ -78,11 +83,20 @@ def _format_traceback(exc: BaseException) -> str:
     return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
 
 
+def _is_private(name: str, value: str) -> bool:
+    """True when the variable must not appear in a file pushed to the queue repository."""
+    return (
+        any(part in name for part in _PRIVATE_NAME_PARTS)
+        or name.startswith("RALPH_AGENTCORE_")
+        or _PRIVATE_VALUE_RE.search(value) is not None
+    )
+
+
 def _env_snapshot(ctx: Context) -> str:
     env = ctx.env or {}
     relevant_keys = sorted(k for k in env if k.startswith("RALPH_") or k in ("GH_OWNER",))
     rows = [
-        f"- {k}: <redacted>" if "TOKEN" in k or "KEY" in k else f"- {k}: {env[k]}"
+        f"- {k}: <redacted>" if _is_private(k, env[k]) else f"- {k}: {env[k]}"
         for k in relevant_keys
     ]
     return (
